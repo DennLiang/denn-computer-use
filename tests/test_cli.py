@@ -1,0 +1,59 @@
+import contextlib
+import io
+import json
+import unittest
+
+from denn_computer_use.cli import main
+
+
+class CliTests(unittest.TestCase):
+    def test_snapshot_json(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = main(["snapshot", "--app", "Demo Notes", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["command"], "snapshot")
+        self.assertEqual(payload["data"]["window_id"], "demo-notes")
+        self.assertEqual(len(payload["data"]["nodes"]), 5)
+        self.assertTrue(payload["data"]["snapshot_id"].startswith("s"))
+
+    def test_demo_human(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = main(["demo"])
+        self.assertEqual(code, 0)
+        out = buf.getvalue()
+        self.assertIn("Demo Notes", out)
+        self.assertIn("REF_OUT_OF_SNAPSHOT", out)
+        self.assertIn("NOT_SUPPORTED", out)
+
+    def test_demo_json(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = main(["demo", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertTrue(payload["ok"])
+        self.assertGreaterEqual(len(payload["data"]["steps"]), 6)
+
+    def test_unknown_backend(self):
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["snapshot", "--backend", "nope"])
+        self.assertEqual(code, 1)
+
+    def test_backends(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = main(["backends", "--json"])
+        self.assertEqual(code, 0)
+        data = json.loads(buf.getvalue())["data"]
+        self.assertEqual(data["backends"][0]["name"], "fake")
+        self.assertTrue(data["backends"][0]["available"])
+
+
+if __name__ == "__main__":
+    unittest.main()

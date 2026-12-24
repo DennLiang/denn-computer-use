@@ -1,0 +1,222 @@
+"""CLI entry: ``denn-cu`` (also ``python -m denn_computer_use``)."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from typing import Any, Dict, List, Optional, Sequence
+
+from . import __version__
+from .backends.fake import FakeBackend
+from .errors import DennError, ErrorCode
+from .models import ActResult, Snapshot
+from .session import Session, describe_action
+
+BACKENDS = [
+    {"name": "fake", "available": True, "surface": "fake", "note": "in-memory demo"},
+    {"name": "uia", "available": False, "surface": "uia", "note": "Windows UIA backend (M1, planned)"},
+    {"name": "cdp", "available": False, "surface": "cdp", "note": "Chrome DevTools backend (M2, planned)"},
+    {"name": "win32", "available": False, "surface": "win32", "note": "window messages (planned)"},
+    {"name": "vision", "available": False, "surface": "vision", "note": "screenshot fallback (planned)"},
+]
+
+
+def _envelope(ok: bool, command: str, data: Any = None, error: Optional[DennError] = None) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"ok": ok, "command": command}
+    if ok:
+        out["data"] = data
+    else:
+        out["error"] = error.to_dict() if error else {"code": "INTERNAL", "message": "unknown error"}
+    return out
+
+
+def _print_snapshot(snap: Snapshot) -> None:
+    print("snapshot %s  surface=%s  app=%r  window=%s"
+          % (snap.snapshot_id, snap.surface.value, snap.app, snap.window_id))
+    for line in snap.tree_lines():
+        print("  " + line)
+
+
+def _print_result(result: ActResult) -> None:
+    head = "→ act %s" % describe_action(result.action)
+    if result.ok:
+        print("%s ... ok" % head)
+        for effect in result.effects:
+            print("   effect: %s" % effect)
+        if result.diff is not None:
+            print("   diff: %s" % result.diff.summary())
+    else:
+        err = result.error
+        print("%s ... refused: %s (%s)"
+              % (head, err.code.value if err else "INTERNAL", err.message if err else ""))
+
+
+def _say(text: str, human: bool) -> None:
+    if human:
+        print(text)
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    hud = None
+    if args.hud:
+        from .hud import TkHud
+        hud = TkHud()
+    session = Session(FakeBackend(), hud=hud)
+    human = not args.json
+    pause = float(args.pause) if args.hud else 0.0
+    steps: List[Dict[str, Any]] = []
+    ok_count = 0
+    refused_count = 0
+
+    def wait() -> None:
+        if pause > 0:
+            time.sleep(pause)
+
+    def do_act(action: Dict[str, Any]) -> ActResult:
+        nonlocal ok_count, refused_count
+        result = session.act(action)
+        steps.append({"step": "act", "result": result.to_dict()})
+        if result.ok:
+            ok_count += 1
+        else:
+            refused_count += 1
+        if human:
+            _print_result(result)
+        wait()
+        return result
+
+    try:
+        snap = session.snapshot(app="Demo Notes")
+        steps.append({"step": "snapshot", "snapshot": snap.to_dict()})
+        first_snapshot_id = snap.snapshot_id
+        if human:
+            print("[demo] backend=fake（内存演示，不触达真实桌面）")
+            _print_snapshot(snap)
+        wait()
+
+        do_act({"kind": "set_value", "ref": "e2", "text": "buy milk"})
+        do_act({"kind": "click", "ref": "e3"})
+        # 旧快照的 ref 必须被拒绝，需要重新 snapshot
+        do_act({"kind": "click", "ref": "@%s:e4" % first_snapshot_id})
+        # 非交互节点（状态文本）不支持 click
+        do_act({"kind": "click", "ref": "e5"})
+        do_act({"kind": "wait", "ms": 50})
+
+        summary = {
+            "ok_count": ok_count,
+            "refused_count": refused_count,
+            "final_snapshot_id": session.current.snapshot_id if session.current else None,
+        }
+        if human:
+            print("[demo] done: %d ok, %d refused (expected); final snapshot %s"
+                  % (ok_count, refused_count, summary["final_snapshot_id"]))
+        if args.json:
+            print(json.dumps(_envelope(True, "demo", data={"steps": steps, "summary": summary}),
+                             ensure_ascii=False))
+    finally:
+        if hud is not None:
+            if args.hold and args.hold > 0:
+                time.sleep(float(args.hold))
+            hud.close()
+    return 0
+
+
+def cmd_snapshot(args: argparse.Namespace) -> int:
+    if args.backend != "fake":
+        raise DennError(ErrorCode.BACKEND_UNAVAILABLE,
+                        "backend %r is not implemented yet (M1/M2); available: fake" % args.backend)
+    session = Session(FakeBackend())
+    snap = session.snapshot(window_id=args.window, app=args.app, interactive_only=args.interactive)
+    if args.json:
+        print(json.dumps(_envelope(True, "snapshot", data=snap.to_dict()), ensure_ascii=False))
+    else:
+        _print_snapshot(snap)
+    return 0
+
+
+def cmd_backends(args: argparse.Namespace) -> int:
+    if args.json:
+        print(json.dumps(_envelope(True, "backends", data={"backends": BACKENDS}), ensure_ascii=False))
+    else:
+        for item in BACKENDS:
+            state = "available" if item["available"] else "planned"
+            print("%-8s %-10s %s" % (item["name"], state, item["note"]))
+    return 0
+
+
+def cmd_hud_preview(args: argparse.Namespace) -> int:
+    from .hud import HudEvent, TkHud
+    hud = TkHud()
+    script = [
+        (0.0, HudEvent(kind="mode", mode="控件树 UIA", text="观察 s1a2b3c4d · 57 个节点")),
+        (0.9, HudEvent(kind="action", text="click @s1a2b3c4d:e12")),
+        (0.4, HudEvent(kind="result", level="ok", text='✓ click @s1a2b3c4d:e12 · ~1 处变化：name "Ready" → "Saved"')),
+        (0.9, HudEvent(kind="action", text='set_value @s1a2b3c4d:e7 "hello"')),
+        (0.4, HudEvent(kind="result", level="ok", text="✓ set_value · ~2 处变化")),
+        (0.9, HudEvent(kind="mode", mode="控件树 CDP", text="观察 s2c4d6e8f · 128 个节点")),
+        (0.4, HudEvent(kind="action", text="click @s2c4d6e8f:d18")),
+        (0.4, HudEvent(kind="result", level="error", text="✗ REF_OUT_OF_SNAPSHOT：旧快照的 ref 不能用")),
+    ]
+    try:
+        for delay, event in script:
+            if delay > 0:
+                time.sleep(delay)
+            hud.emit(event)
+        time.sleep(max(0.0, float(args.seconds)))
+    finally:
+        hud.close()
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="denn-cu",
+        description="denn-computer-use — accessibility-tree-first computer use (no model inside)",
+    )
+    parser.add_argument("--version", action="version", version="denn-computer-use %s" % __version__)
+    sub = parser.add_subparsers(dest="command")
+
+    p_demo = sub.add_parser("demo", help="run the scripted in-memory demo")
+    p_demo.add_argument("--json", action="store_true")
+    p_demo.add_argument("--hud", action="store_true", help="show the translucent HUD while running")
+    p_demo.add_argument("--pause", type=float, default=0.9, help="seconds between steps when --hud is on")
+    p_demo.add_argument("--hold", type=float, default=1.2, help="seconds to keep the HUD after the demo")
+
+    p_backends = sub.add_parser("backends", help="list backends")
+    p_backends.add_argument("--json", action="store_true")
+
+    p_snap = sub.add_parser("snapshot", help="take a snapshot (fake backend for now)")
+    p_snap.add_argument("--backend", default="fake")
+    p_snap.add_argument("--app")
+    p_snap.add_argument("--window")
+    p_snap.add_argument("-i", "--interactive", action="store_true")
+    p_snap.add_argument("--json", action="store_true")
+
+    p_hud = sub.add_parser("hud-preview", help="preview the HUD with sample events")
+    p_hud.add_argument("--seconds", type=float, default=2.0, help="seconds to hold after the scripted events")
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 2
+    try:
+        if args.command == "demo":
+            return cmd_demo(args)
+        if args.command == "snapshot":
+            return cmd_snapshot(args)
+        if args.command == "backends":
+            return cmd_backends(args)
+        if args.command == "hud-preview":
+            return cmd_hud_preview(args)
+    except DennError as exc:
+        if getattr(args, "json", False):
+            print(json.dumps(_envelope(False, args.command, error=exc), ensure_ascii=False))
+        else:
+            print("error: %s: %s" % (exc.code.value, exc.message), file=sys.stderr)
+        return 1
+    return 2

@@ -1,0 +1,248 @@
+# denn-computer-use 设计
+
+更新时间：2026-12-24 · 状态：M0（骨架）
+
+## 1. 目标 / 非目标
+
+**目标**：给任意 agent 提供「观察 → 操作 → 验证」的桌面接口。
+
+- 优先无障碍控件树（Windows UI Automation / Chrome DevTools），按快慢阶梯退化；
+- 默认 headless：不移动真实光标、不抢前台焦点；
+- ref 严格绑定快照，过期/歧义/不支持一律报错，不猜；
+- 每个动作返回 `ok / effects / diff / error`，调用方可验证；
+- 观察与操作时在屏幕右上角显示只读 HUD（当前模式 + 操作过程）。
+
+**非目标**：
+
+- 不内置模型、不做规划、不做记忆（planner 在 Console / Claude Code / Codex）；
+- 不内置语音（ASR/TTS 由 Console 负责）；
+- 不把截屏视觉当主路径（只在 M4 做兜底）；
+- 不做跨平台抽象（Windows-first；macOS/Linux 以后按同一 Backend 接口加）。
+
+## 2. 快慢阶梯
+
+| Tier | 包含 | 说明 | 依据 |
+| --- | --- | --- | --- |
+| 1 `programmatic` | CLI、URL、深链、快捷键 | 零模型、不找控件；能不碰 GUI 就不碰 | HCU 代码通道 / Tachyhand rule rungs |
+| 2 `semantic` | **UIA 控件树**（原生）、**CDP DOM·AX**（Chrome/Electron） | 同属一档「文本语义」，按窗口分派而不是按快慢排队 | agent-desktop、HCU、deskref（CDP 比纯视觉路径网页耗时 −64%/−88%） |
+| 3 `window_message` | PostMessage、定向键鼠 | 树里有元素但 UIA pattern 不支持时 | Tachyhand pixel lane、Freefall 后台消息 |
+| 4 `vision` | 截屏 + numbered boxes / OCR / 坐标点击 | 只给 canvas、自绘控件、远程桌面；必须带 guard | Tachyhand vision rung、HCU GUI 通道 |
+| 5 `refuse` | — | 无法验证目标状态就不点，报错让上层换路 | HCU layout guard |
+
+路由策略见 `denn_computer_use/ladder.py::plan_route`（M0 只定义策略，运行时切换随后端落地）。
+
+## 3. 核心对象
+
+### 3.1 Snapshot
+
+一次观察 = 一个窗口的精简视图。`snapshot_id` 由 Session 生成（`s` + 8 位 hex）。
+
+```json
+{
+  "snapshot_id": "s3f9ab21c",
+  "surface": "uia",
+  "app": "Notepad",
+  "window_id": "w-1a2b",
+  "title": "无标题 - 记事本",
+  "nodes": [
+    {"ref": "e1", "role": "window", "name": "无标题 - 记事本", "depth": 0, "window_id": "w-1a2b"},
+    {"ref": "e2", "role": "edit", "name": "文本编辑区", "value": "", "key": "edit-doc",
+     "automation_id": "edit-doc", "states": ["enabled", "focused"],
+     "actions": ["set_value", "type", "focus"], "bounds": [12, 80, 800, 500],
+     "parent": "e1", "depth": 1, "window_id": "w-1a2b"}
+  ],
+  "complete": true
+}
+```
+
+Node 字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `ref` | 快照内短号：`e1`、`e2`…（只在所属 snapshot 内有效） |
+| `role` | 归一化角色：`window` / `edit` / `button` / `text` / `listitem` / `document` … |
+| `name` | 可读名称（UIA Name / DOM 文本） |
+| `value` | 当前值（编辑框内容等，可选） |
+| `key` | 后端稳定身份（用于 diff 与重定位，如 UIA runtime id 或 DOM backendNodeId） |
+| `automation_id` | UIA AutomationId / DOM id（可选） |
+| `states` | `enabled`、`focused`、`checked`、`expanded`、`selected`、`offscreen`、`password`、`disabled` |
+| `actions` | 支持的语义动作名列表 |
+| `bounds` | `[x, y, w, h]` 屏幕坐标（可选） |
+| `parent` / `depth` | 树结构 |
+| `extra` | 后端私有（UIA path 等），不保证稳定 |
+
+### 3.2 ref 规则
+
+- 裸 ref：`e12`，只在**当前快照**上有效（Session 自动绑定 `self.current`）。
+- 限定 ref：`@s3f9ab21c:e12`，携带快照号。
+- 带 `@sid:` 的 ref 若 `sid != current.snapshot_id` → 动作直接拒绝：`REF_OUT_OF_SNAPSHOT`
+  （`take a new snapshot`）。历史快照只在 `Session.resolve(ref, for_act=False)` 里可查。
+- 当前快照里没有该局部号 → `NOT_FOUND`；格式错 → `INVALID_ARGS`。
+- 后端执行前对 live tree 重新定位，对不上快照 → `STALE_REF`（M1 起）。
+
+### 3.3 Action
+
+`{"kind": "...", "ref": "e12", "text": "...", <args>}`
+
+| kind | 参数 | 含义 |
+| --- | --- | --- |
+| `click` | `ref` | 语义点击 / Invoke |
+| `set_value` | `ref`, `text` | 整体替换值（headless 首选） |
+| `type` | `ref`, `text` | 在光标处插入 / 追加 |
+| `focus` | `ref` | 聚焦元素 |
+| `press` | `ref`(可空), `keys: ["ctrl","s"]` | 按键组合 |
+| `key` | `ref`(可空), `key: "enter"` | 单键 |
+| `toggle` / `check` / `uncheck` | `ref` | 开关类控件（能验证状态的优先用 check/uncheck） |
+| `select` | `ref` | 选择列表项 / 标签 |
+| `expand` / `collapse` | `ref` | 展开 / 收起 |
+| `scroll` | `ref`(可空), `direction`, `amount` | 滚动 |
+| `wait` | `ms` | 等待（不需要 ref） |
+| `pointer_click` | `x`, `y` | 坐标点击；仅 headed 模式 |
+
+### 3.4 ActResult
+
+```json
+{
+  "ok": true,
+  "action": {"kind": "set_value", "ref": "e2", "text": "buy milk"},
+  "effects": ["value: \"\" -> \"buy milk\""],
+  "error": null,
+  "snapshot_id": "s4a1c9d20",
+  "diff": {
+    "empty": false,
+    "added": [], "removed": [],
+    "changed": [
+      {"key": "note-edit", "ref": "e2", "role": "edit", "label": "Note",
+       "fields": {"value": ["", "buy milk"]}},
+      {"key": "status-text", "ref": "e5", "role": "text", "label": "Unsaved changes",
+       "fields": {"name": ["Ready", "Unsaved changes"]}}
+    ]
+  }
+}
+```
+
+- `act(refresh=True)`（默认）：动作成功后重新 snapshot 同一请求，`snapshot_id` 是新快照，
+  `diff` 是动作前 → 动作后的差异；调用方拿新 ref 继续。
+- `act(refresh=False)`：不重新观察，`snapshot_id` 仍是动作前的快照。
+- 执行失败：`ok=false`、`error={code,message,details,retry_safe}`，不抛异常。
+  只有调用错误（`INVALID_ARGS`、无快照）才 raise `DennError`。
+
+### 3.5 错误码
+
+| code | 含义 | retry_safe |
+| --- | --- | --- |
+| `INVALID_ARGS` | 参数/格式错（调用方 bug） | 否（raise） |
+| `NOT_FOUND` | 窗口/ref 不存在 | 否 |
+| `STALE_REF` | 元素/窗口在动作前已变化（后端重定位失败） | 否（重拍快照） |
+| `REF_OUT_OF_SNAPSHOT` | ref 属于旧快照 / 还没有快照 | 否（重拍快照） |
+| `AMBIGUOUS_TARGET` | 多窗口/多元素匹配 | 否（指定 window_id） |
+| `NOT_SUPPORTED` | 该元素/后端不支持该动作 | 否 |
+| `DISABLED` | 元素已禁用 | 否 |
+| `BLOCKED_BY_POLICY` / `NEEDS_CONFIRM` | 安全门拦截（M3） | 否 |
+| `TIMEOUT` / `BUDGET_EXCEEDED` | 后端调用超时 / 节点预算用尽 | 视情况 |
+| `BACKEND_UNAVAILABLE` | 后端未实现或环境不可用 | 否 |
+| `INTERNAL` | 未预期错误 | 否 |
+
+## 4. 会话不变量
+
+1. 先 `snapshot` 后 `act`；没有快照时 `act` 抛 `REF_OUT_OF_SNAPSHOT`。
+2. ref 只在所属快照内有效；历史快照只读。
+3. `act` 默认 `refresh=True`，返回新快照号与 diff。
+4. 默认 headless；headed 必须显式开启（M1）。
+5. 任何输入前做 target guard + layout guard（M1）。
+6. 后端无状态：不跨调用缓存元素句柄；每次从窗口根重新定位。
+7. 没有模型调用；HUD 失败不影响会话。
+
+## 5. Backend 接口
+
+```python
+class Backend(ABC):
+    name: str
+    surfaces: tuple[Surface, ...]
+
+    def list_windows(self) -> list[WindowInfo]: ...
+    def snapshot(self, *, window_id=None, app=None, interactive_only=False,
+                 skeleton=False, max_nodes=200, root=None) -> Snapshot: ...  # snapshot_id 留空
+    def act(self, action: Action, target: Node | None, snapshot: Snapshot) -> Sequence[str]: ...
+```
+
+`FakeBackend` 是内存演示后端（Demo Notes：`e2` 编辑框、`e3` Save、`e4` Clear、`e5` 状态文本），
+用于跑通 Session / ref / diff / HUD / CLI 与单测。
+
+## 6. Windows UIA 后端（M1）要点
+
+- **线程**：独立 STA 线程 `CoInitializeEx(COINIT_APARTMENTTHREADED)` + `SetThreadDesktop`
+  （跑在 vdesk 隐藏桌面时必须；当前桌面可省）；所有 COM 调用都在该线程；元素不跨调用缓存。
+- **采集**：`IUIAutomation` + `ControlViewWalker`；读 ControlType、Name、AutomationId、Value、
+  IsEnabled、IsOffscreen、HasKeyboardFocus、IsPassword、BoundingRectangle、SupportedPatterns。
+- **剪枝**：按深度 + `max_nodes` 预算；保留「可操作 + 有文本 + 祖先」；`skeleton` 只留容器；
+  窗口用 `window_id = "hwnd:%x" % hwnd`（并记 pid / 进程名 / 标题供 `--app` 过滤）。
+- **超时**：`IUIAutomation2::put_ConnectionTimeout / put_TransactionTimeout`（或线程侧超时）；
+  超时返回 `TIMEOUT`，不阻塞 Session。
+- **ref / 重定位**：node.extra 存 UIA 路径（子索引链）+ runtime id；`act` 前重新走树定位，
+  比对 role / name / automation_id / bounds（±1pt），对不上 → `STALE_REF`。
+- **动作映射**：
+  - `click` → `InvokePattern.Invoke`；无 Invoke 时退 `SelectionItemPattern.Select` /
+    `TogglePattern.Toggle` / `LegacyIAccessible.DoDefaultAction`；再不行 → `NOT_SUPPORTED`（或 headed 坐标点击）。
+  - `set_value` → `ValuePattern.SetValue`（只读框 → `NOT_SUPPORTED`）。
+  - `focus` → `SetFocus()`；`toggle/check/uncheck` → `TogglePattern`；`select` → `SelectionItemPattern.Select`；
+    `expand/collapse` → `ExpandCollapsePattern`；`scroll` → `ScrollPattern` / `ScrollItemPattern.ScrollIntoView`。
+- **参考实现**：`D:\ai projects\vdesk\vdesk\vdesk_uia2.py`（纯 ctypes 的 IUIAutomation 通道，733 行，
+  已验证可用）；新后端不要直接 import vdesk，按相同思路独立成 `backends/windows_uia.py`。
+
+## 7. CDP 后端（M2）要点
+
+- 只对带 `--remote-debugging-port` 的 Chromium/Electron 生效；`/json/list` 发现页面，WebSocket 复用连接。
+- 观察：`Accessibility.getFullAXTree`（或 `DOMSnapshot.captureSnapshot` + `DOM.describeNode`）压成同构 Node；
+  ref 用统一 `eN`（一个窗口一种 surface）。
+- 动作：`DOM.resolveNode` + `Runtime.callFunctionOn`（`el.click()` / focus / value setter + input 事件），
+  或 `Input.dispatchMouseEvent` / `Input.insertText`。
+- 与 UIA 同属 `semantic` 档；目标：同一 snapshot 里原生 + 网页统一编号（先分窗口快照也可接受）。
+
+## 8. 视觉兜底（M4）
+
+仅当 semantic 树为空 / 不可操作时：截屏（可复用 vdesk frame API）+ numbered boxes / OCR；
+像素点击前必须 guard：窗口未移动、未被遮挡、目标处像素未变、用户 2s 未动键鼠；否则 `REFUSE`。
+
+## 9. HUD（状态小窗）
+
+**需求**：操作时在屏幕右上角显示半透明小窗，让使用者知道当前用什么模式、正在做什么、结果如何。
+
+- 位置：屏幕右上角（宽 380px，边距 18px），无边框、`-topmost`、`alpha≈0.86`；
+- **只读、点击穿透、不抢焦点**：Win32 扩展样式 `WS_EX_LAYERED | WS_EX_TRANSPARENT |
+  WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`；不拦截鼠标键盘；
+- 内容：
+  - 标题 + 状态点（`● 待命 / 观察中 / 执行中 / 完成 / 拒绝`）
+  - **当前模式**：`surface` 映射（`演示 Fake`、`控件树 UIA`、`控件树 CDP`、`窗口消息 Win32`、`截屏视觉`）
+  - **当前操作**：最近一条事件文本（观察 / 动作 / 结果）
+  - 最近 7 条带时间戳的日志（成功绿色、拒绝红色）
+  - 脚注：`只读 HUD · 不接收点击 · 不抢焦点`
+- 事件（`HudEvent`）：`mode`（含 surface 标签）、`action`、`result`（level: info/ok/warn/error）。
+  Session 在 `snapshot()` 发 `mode`、`act()` 发 `action` → `result`；HUD 异常被吞掉，不影响会话。
+- 实现：stdlib `tkinter`，独立 daemon 线程 `_run()` + `queue.Queue`，`after(60)` 轮询；
+  无 Tk / 无显示自动降级为 no-op；测试用 `RecordingHud` / `NullHud`。
+- 入口：`Session(hud=...)`、`denn-cu demo --hud`、`denn-cu hud-preview`；后续可加 `DENN_HUD=1` 默认开启。
+- 不做：输入接收、急停（急停是全局热键 / 双击 Esc，M3 做）。
+
+## 10. 与 vdesk / Console 的关系
+
+- **vdesk**：桌面空间与宿主（`CreateDesktopW` 隐藏桌面、`PrintWindow` 抓帧、UIA/UIA2、CDP、键鼠）。
+  denn 可以直接跑当前桌面，也可以跑在 vdesk 宿主/桌面里（`SetThreadDesktop` 跟随）。
+- **Console**：大脑与 UI，经 CLI（JSON 信封）或 MCP（M3）调 denn；不直接耦合。
+- 参考项目（agent-desktop / HCU / deskref / Tachyhand）见 `docs/references.md`，只借设计，不复制代码。
+
+## 11. 里程碑
+
+- **M0（完成）**：数据模型 / Session / Fake 后端 / HUD / CLI demo / 单测 / 文档。
+- **M1**：Windows UIA 后端（snapshot / find / click / set_value / type / focus + stale 重定位 + guards），
+  CLI 真实可用，记事本 / 资源管理器实测。
+- **M2**：CDP 后端 + 统一 snapshot + batch / wait(diff)。
+- **M3**：MCP server、安全门（deny / confirm）、双击 Esc 急停、replay 日志、`DENN_HUD=1`。
+- **M4**：vdesk 集成、视觉兜底、Windows 通知/托盘。
+
+## 12. 开放问题
+
+- `window_id` 格式：`hwnd:XXXX` 还是自建稳定 id 映射？
+- diff 默认是否比较 `bounds`（窗口移动会导致大量 changed）→ 考虑 layout 变化单列。
+- batch 语义（一条命令多条动作 + 调用内等待）M2 再定。
+- 统一 snapshot 里 native 与 web 的 ref 是否要前缀区分（`eN` vs `dN`）。

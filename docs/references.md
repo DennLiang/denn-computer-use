@@ -1,0 +1,68 @@
+# 参考项目与借鉴条款
+
+调研时间：2026-12-24。只借设计，不复制代码（各项目许可证见下）。
+
+## 1. vercel-labs/agent-desktop（首选参考）
+
+- 仓库：https://github.com/vercel-labs/agent-desktop （Apache-2.0，约 29.5k star）
+- 定位：CLI + C 库 + MCP，**没有模型**；读 OS 无障碍树返回 JSON，每个可操作元素带 snapshot 级 ref。
+- 用法：`agent-desktop snapshot --app Finder -i` → `agent-desktop click '@s8f3k2p9:e8'` → 再 snapshot 验证。
+- 借鉴：
+  - snapshot 级 ref（`@<sid>:<ref>`）；过期报 `STALE_REF` / 多窗口歧义报 `AMBIGUOUS_TARGET`；
+  - 默认 headless（不挪光标、不抢焦点），`--headed` 才用物理输入；
+  - 密集应用先 `--skeleton` 再 `--root` 钻取；
+  - 语义动作可验证状态时优先（`check/uncheck` 优于 `toggle/click`）。
+- 平台：macOS AX / Windows UI Automation（Win10 1809+）/ Linux AT-SPI。
+- 局限：无无障碍树的应用看不了；画布/自绘控件不如截图派；Windows 二进制未签名。
+
+## 2. microsoft/Hybrid-Computer-Use（HCU）
+
+- 仓库：https://github.com/microsoft/Hybrid-Computer-Use （MIT）；项目页：https://microsoft.github.io/Hybrid-Computer-Use/
+- 论文：arXiv:2610.41432
+- 定位：MCP server，两个工具 `AX` + `GUI`，与 agent 自带 shell/文件工具并列；三通道（代码 / AX / GUI）。
+- 借鉴：
+  - 精简 AX 工作树 + 短 ref（`aN → wN → rN`）；
+  - **批量动作（≤64）+ 调用内等待 + 返回 AX diff**；
+  - **target guard**（输入前对照 live tree / 所属窗口重解析 ref）与 **layout guard**
+    （截图后窗口移动/关闭/被遮挡 → 不发任何输入，返回新截图）；
+  - 数据（相对 CUA Driver，同模型同框架）：OSWorld 1.0 步数 −38.6%、时间 −40.7%、
+    token −67%、成本 −59.1%；Windows Agent Arena 80.86%（+8.97pp）、时间 −36%、成本 −50.6%；
+  - 截图循环每轮 1080p ≈ 2.4K token 且破坏 prompt cache；文本树更省。
+- 注意：研究发布（build from source，Windows 需 .NET 8）；官方提醒发真实输入，不可信任务用独立桌面/一次性 VM。
+
+## 3. deskref（agent-desktop fork，CDP 统一 ref）
+
+- 包：https://www.npmjs.com/package/deskref
+- 借鉴：**同一套 ref 循环统一 native + Chrome**（`snapshot --surface web` 走 Chrome DevTools），
+  Mac 开发集 186s vs 上游 439s（约 2.4×）；网页任务 wall time Mac −64% / Linux −88%。
+- 结论：CDP 不是慢层，和 UIA 同属 semantic 档。
+
+## 4. garv-seth/tachyhand（本地语音 + 控件树）
+
+- 仓库：https://github.com/garv-seth/tachyhand （Apache-2.0）
+- 借鉴：
+  - 走一次 AX 树，之后靠 accessibility 通知增量维护；
+  - 决策阶梯：明确步骤 → 深链 → 口算 → planner → 精确标签 → 屏幕文本 → **单 token 4B 选择**；
+  - 只有无标签时才用视觉（9B + numbered boxes）；
+  - guard：人动键鼠 2 秒内不点；被遮挡 / 像素变了拒点；结果靠重新观察验证。
+- 数据：点击决策 78ms、说完到按键 185ms（Mac mini，语音实时流）。
+
+## 5. 为什么做 denn（背景）
+
+- OpenAI Skydive（2026-12-14）：live 屏幕视频流 + 语音 token 流进同一模型，响应 17×/26×，
+  整任务 OSWorld 2.1 约 5×（11 分钟 → 2 分钟）；闭源、订阅制。
+- Freefall（MIT 开源替代）：变化门控截帧 + 逐行命令流 + Instant + Decider + 投机早停；
+  暴露了「原生薄客户端 + Python Brain」的协议（`ws://127.0.0.1:8765/v1/session`）。
+- 结论：我们做 denn —— 只做眼睛和手的协议层，把「控件树优先 + 阶梯退化 + ref 绑定 + HUD」
+  固化成可复用的 private 底座。
+
+## 6. 其他 Windows UIA 参考
+
+- bun-uia（npm，Windows UIA 库 + MCP）
+- Windows-MCP / Terminator / winhands / ahk-mcp
+- a11y-computer-use（PyPI；AX 优先 + CDP；Windows 部分支持）
+
+## 7. 本项目内部依赖
+
+- vdesk：`D:\ai projects\vdesk`（隐藏桌面宿主 + `vdesk_uia2.py` 纯 ctypes IUIAutomation 通道 + CDP 会话）。
+- universal_ai_console：`D:\ai projects\universal_ai_console`（规划器 / UI 入口）。
