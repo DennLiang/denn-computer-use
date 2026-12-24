@@ -561,3 +561,34 @@ def real_click(screen_x: int, screen_y: int, *, duration: float = 0.12,
     user32.mouse_event(0x0004, 0, 0, 0, None)  # MOUSEEVENTF_LEFTUP
     _observe_input("click", int(screen_x), int(screen_y))
     return True
+
+
+# ---------------------------------------------------------------- user activity
+
+class LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", w.UINT), ("dwTime", w.DWORD)]
+
+
+user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
+user32.GetLastInputInfo.restype = w.BOOL
+kernel32.GetTickCount.argtypes = []
+kernel32.GetTickCount.restype = w.DWORD
+
+
+def last_input_tick() -> int:
+    """Tick (ms since boot, 32-bit) of the last physical mouse/keyboard input.
+
+    GetLastInputInfo is session-wide, so it also counts our own SendInput
+    (the system sees it as real input).  Compare against a recorded floor to
+    tell "the person touched the desktop since" — see consent.py.
+    """
+    info = LASTINPUTINFO()
+    info.cbSize = ctypes.sizeof(LASTINPUTINFO)
+    if not user32.GetLastInputInfo(ctypes.byref(info)):
+        return 0
+    return int(info.dwTime)
+
+
+def tick_now() -> int:
+    """GetTickCount() — same 32-bit ms clock as last_input_tick()."""
+    return int(kernel32.GetTickCount())

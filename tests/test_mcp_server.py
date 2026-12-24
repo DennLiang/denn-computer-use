@@ -52,14 +52,81 @@ class McpServerTests(unittest.TestCase):
     def test_tools_list(self):
         reply = self._rpc("tools/list")
         tools = {tool["name"]: tool for tool in reply["result"]["tools"]}
-        self.assertEqual(set(tools), {"status", "list_windows", "snapshot", "act", "capture", "session_resume"})
+        self.assertEqual(set(tools),
+                         {"status", "list_windows", "snapshot", "act", "pause", "resume",
+                          "capture", "session_resume"})
+        self.assertEqual([tool["name"] for tool in reply["result"]["tools"]],
+                         ["status", "list_windows", "snapshot", "act", "pause", "resume",
+                          "capture", "session_resume"])
         self.assertTrue(tools["snapshot"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["list_windows"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["session_resume"]["annotations"]["readOnlyHint"])
         self.assertFalse(tools["act"]["annotations"]["readOnlyHint"])
+        self.assertFalse(tools["pause"]["annotations"]["readOnlyHint"])
+        self.assertFalse(tools["resume"]["annotations"]["readOnlyHint"])
         self.assertIn("kind", tools["act"]["inputSchema"]["properties"])
+        self.assertIn("reason", tools["pause"]["inputSchema"]["properties"])
+        self.assertIn("seconds", tools["pause"]["inputSchema"]["properties"])
+        self.assertEqual(tools["resume"]["inputSchema"]["properties"], {})
         self.assertIn("action", tools["capture"]["inputSchema"]["properties"])
         self.assertIn("session_id", tools["session_resume"]["inputSchema"]["properties"])
+
+    def test_pause_and_resume_tools(self):
+        self._call("snapshot", {"app": "Demo Notes"})
+        text, is_error = self._call("pause", {"reason": "开会"})
+        self.assertFalse(is_error, text)
+        self.assertIn("ok: paused", text)
+        self.assertIn("reason=开会", text)
+
+        # every write action is refused while paused, with a hint for the planner
+        text, is_error = self._call("act", {"kind": "click", "ref": "e3"})
+        self.assertTrue(is_error)
+        self.assertIn("PAUSED_BY_USER", text)
+        self.assertIn("hint:", text)
+        text, is_error = self._call("act", {"kind": "set_value", "ref": "e2", "text": "x"})
+        self.assertTrue(is_error)
+        self.assertIn("PAUSED_BY_USER", text)
+        # wait + read-only tools keep working
+        text, is_error = self._call("act", {"kind": "wait", "ms": 5})
+        self.assertFalse(is_error, text)
+        text, is_error = self._call("snapshot", {"app": "Demo Notes"})
+        self.assertFalse(is_error, text)
+        # status shows the pause state and the HUD switched to the pause banner
+        text, _ = self._call("status")
+        self.assertIn("control: paused", text)
+        self.assertIn("by=ai:pause", text)
+        self.assertIn("reason=开会", text)
+        self.assertIn("consent: off", text)
+        self.assertIn("tools: status, list_windows, snapshot, act, pause, resume, capture, session_resume", text)
+        self.assertTrue(self.hud.paused)
+
+        text, is_error = self._call("resume")
+        self.assertFalse(is_error, text)
+        self.assertIn("ok: resumed", text)
+        self.assertFalse(self.hud.paused)
+        text, is_error = self._call("act", {"kind": "click", "ref": "e3"})
+        self.assertFalse(is_error, text)
+        text, _ = self._call("status")
+        self.assertIn("control: active", text)
+
+    def test_pause_tool_validates_seconds(self):
+        text, is_error = self._call("pause", {"seconds": 0})
+        self.assertTrue(is_error)
+        self.assertIn("INVALID_ARGS", text)
+        text, is_error = self._call("pause", {"seconds": 120})
+        self.assertFalse(is_error, text)
+        self.assertIn("until=", text)
+        self._call("resume")
+
+    def test_pause_flag_from_another_process_is_respected(self):
+        from denn_computer_use import control
+        self._call("snapshot", {"app": "Demo Notes"})
+        control.set_paused(True, by="user:hotkey")
+        text, is_error = self._call("act", {"kind": "click", "ref": "e3"})
+        self.assertTrue(is_error)
+        self.assertIn("PAUSED_BY_USER", text)
+        self.assertIn("user:hotkey", text)
+        control.set_paused(False, by="user:hotkey")
 
     def test_capture_tool_start_stop_and_screenshot(self):
         text, is_error = self._call("capture", {"action": "start"})

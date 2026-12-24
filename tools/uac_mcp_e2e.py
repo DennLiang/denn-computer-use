@@ -6,7 +6,9 @@
 
 流程：
   1. 用 UAC 配置（~/.uac/mcp.json）里的 denn-computer-use 条目建 ScopedMcpManager；
-  2. status / list_windows / snapshot / act / capture / session_resume 六个 MCP 工具全部经 mgr.call("mcp__denn-computer-use__*") 调用；
+  2. status / list_windows / snapshot / act / pause / resume / capture / session_resume 八个 MCP 工具全部经 mgr.call("mcp__denn-computer-use__*") 调用；
+      （开工前设 DENN_CONSENT=0，避免 type/键盘动作弹接管确认窗）
+  2b. pause → 只读 snapshot 仍可用、act 被拒 PAUSED_BY_USER → resume 恢复；
   3. 先操纵 Win32 组件靶场（输入框/按钮/复选框/单选框/列表/下拉框/键盘输入），
      再操纵 Windows 计算器（7 + 8 = 15）；
   4. 校验 capture 工具：screenshot 生成真实 PNG、start/stop 黄框开关；
@@ -260,6 +262,9 @@ def main():
     parser.add_argument("--hold", type=float, default=0.0)
     args = parser.parse_args()
 
+    # 接管确认弹窗会等人点 10s：e2e 全程走自动允许（MCP 子进程继承本进程环境变量）
+    os.environ["DENN_CONSENT"] = "0"
+
     sandbox = start_sandbox()
     mgr = mcp_bridge.scoped_manager(UAC_ROOT, only={SERVER})
     try:
@@ -271,11 +276,25 @@ def main():
         for s in schemas:
             f = s["function"]
             log("schema", "%s(%s)" % (f["name"], ", ".join(sorted((f.get("parameters") or {}).get("properties", {})))))
-        assert names == [PREFIX + n for n in ("status", "list_windows", "snapshot", "act", "capture", "session_resume")], names
+        assert names == [PREFIX + n for n in ("status", "list_windows", "snapshot", "act", "pause", "resume", "capture", "session_resume")], names
 
         d = Driver(mgr)
         log("tool.status", one_line(d.call("status")))
         log("tool.list_windows(靶场)", one_line(d.call("list_windows", {"app": "靶场"})))
+
+        # pause / resume：共享暂停态 —— 暂停后只读 snapshot 放行、act 被拒 PAUSED_BY_USER，恢复后可正常操作
+        log("tool.pause", one_line(d.call("pause", {"reason": "e2e", "seconds": 120})))
+        paused_status = d.call("status")
+        assert "control: paused" in paused_status, paused_status
+        snap_while_paused = d.call("snapshot", {"app": "靶场", "max_nodes": 60})
+        edit_ref, _ = find_node(snap_while_paused, "edit")
+        blocked = mgr.call(PREFIX + "act", {"kind": "set_value", "ref": edit_ref, "text": "should be blocked"})
+        assert not blocked.get("ok") and "PAUSED_BY_USER" in (blocked.get("content") or ""), blocked
+        log("pause.act_blocked", one_line(blocked.get("content")))
+        log("pause.wait_allowed", one_line(d.call("act", {"kind": "wait", "ms": 1}).splitlines()[0]))
+        log("tool.resume", one_line(d.call("resume", {})))
+        assert "control: active" in d.call("status")
+        log("check", "pause → act 被拒 PAUSED_BY_USER → resume 往返 OK")
 
         exercise_sandbox(d)
         exercise_calculator(d)

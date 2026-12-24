@@ -17,7 +17,7 @@ import queue
 import threading
 import time
 from dataclasses import replace
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..errors import DennError, ErrorCode
 from ..models import Action, ActionKind, Node, Snapshot, Surface, WindowInfo
@@ -738,7 +738,13 @@ def _guard_target(el: int, target: Node) -> None:
                 )
 
 
-def _type_via_keyboard(hwnd: int, el: int, text: str, *, replace_all: bool) -> Tuple[str, ...]:
+def _type_via_keyboard(hwnd: int, el: int, text: str, *, replace_all: bool,
+                       guard: Optional[Callable[[str], None]] = None) -> Tuple[str, ...]:
+    # Real keyboard input (foreground + SendInput): ask the human first when a
+    # guard is installed (Session wires its consent gate here, so set_value's
+    # keyboard fallback cannot silently take over the keyboard).
+    if guard is not None:
+        guard("keyboard fallback" if replace_all else "keyboard typing")
     if not _win32.force_foreground(hwnd):
         raise DennError(
             ErrorCode.NOT_SUPPORTED,
@@ -781,7 +787,8 @@ def _click_in_pattern_order(el: int, role: str) -> Optional[str]:
     return None
 
 
-def _perform(uia: int, hwnd: int, el: int, action: Action, target: Node) -> Tuple[str, ...]:
+def _perform(uia: int, hwnd: int, el: int, action: Action, target: Node,
+             guard: Optional[Callable[[str], None]] = None) -> Tuple[str, ...]:
     kind = action.kind
     role = target.role
     if "disabled" in target.states and kind not in (ActionKind.FOCUS,):
@@ -819,12 +826,12 @@ def _perform(uia: int, hwnd: int, el: int, action: Action, target: Node) -> Tupl
                     return ("value set via ValuePattern",)
             finally:
                 _release(ptr)
-        return _type_via_keyboard(hwnd, el, text, replace_all=True)
+        return _type_via_keyboard(hwnd, el, text, replace_all=True, guard=guard)
 
     if kind == ActionKind.TYPE:
         if action.text is None:
             raise DennError(ErrorCode.INVALID_ARGS, "type requires text")
-        return _type_via_keyboard(hwnd, el, str(action.text), replace_all=False)
+        return _type_via_keyboard(hwnd, el, str(action.text), replace_all=False, guard=guard)
 
     if kind == ActionKind.FOCUS:
         if _element_focus(el) != 0:
@@ -931,7 +938,8 @@ def _perform(uia: int, hwnd: int, el: int, action: Action, target: Node) -> Tupl
     raise DennError(ErrorCode.NOT_SUPPORTED, "uia backend does not implement %r" % kind)
 
 
-def _act_worker(hwnd: int, action: Action, target: Optional[Node], snapshot: Snapshot) -> Tuple[str, ...]:
+def _act_worker(hwnd: int, action: Action, target: Optional[Node], snapshot: Snapshot,
+                guard: Optional[Callable[[str], None]] = None) -> Tuple[str, ...]:
     kind = action.kind
     if kind == ActionKind.WAIT:
         try:
@@ -992,7 +1000,7 @@ def _act_worker(hwnd: int, action: Action, target: Optional[Node], snapshot: Sna
             )
         try:
             _guard_target(el, target)
-            effects = _perform(uia, hwnd, el, action, target)
+            effects = _perform(uia, hwnd, el, action, target, guard=guard)
         finally:
             _release(el)
     finally:
@@ -1214,14 +1222,15 @@ class UiaBackend(Backend):
         )
 
     # -- acting -----------------------------------------------------------
-    def act(self, action: Action, target: Optional[Node], snapshot: Snapshot) -> Sequence[str]:
+    def act(self, action: Action, target: Optional[Node], snapshot: Snapshot, *,
+            guard: Optional[Callable[[str], None]] = None) -> Sequence[str]:
         hwnd = 0
         if snapshot.window_id:
             try:
                 hwnd = _win32.parse_window_id(snapshot.window_id)
             except ValueError:
                 hwnd = 0
-        return worker().call(_act_worker, hwnd, action, target, snapshot)
+        return worker().call(_act_worker, hwnd, action, target, snapshot, guard)
 
 
 def os_pid() -> int:

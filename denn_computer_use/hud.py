@@ -228,6 +228,10 @@ class Hud:
         """Show the yellow capture border briefly (one screenshot)."""
         return None
 
+    def set_paused(self, on: bool, text: str = "") -> None:
+        """Persistent pause banner (panel stays visible while ``on``)."""
+        return None
+
 
 class NullHud(Hud):
     def emit(self, event: HudEvent) -> None:
@@ -241,6 +245,7 @@ class RecordingHud(Hud):
         self.events: List[HudEvent] = []
         self.effects: List[Any] = []
         self.frame_on = False
+        self.paused = False
 
     def emit(self, event: HudEvent) -> None:
         self.events.append(event)
@@ -262,6 +267,10 @@ class RecordingHud(Hud):
 
     def flash_capture(self, ms: int = 350) -> None:
         self.effects.append(("flash", int(ms)))
+
+    def set_paused(self, on: bool, text: str = "") -> None:
+        self.paused = bool(on)
+        self.effects.append(("paused", bool(on), str(text or "")))
 
 
 class TkHud(Hud):
@@ -314,6 +323,7 @@ class TkHud(Hud):
         self._closed = threading.Event()
         self._root = None
         self._visible = False
+        self._paused = False
         self._hide_job: Any = None
         self._ripples: List[dict] = []
         self._highlights: List[dict] = []
@@ -376,6 +386,11 @@ class TkHud(Hud):
         if self._closed.is_set() or not self._frame_enabled:
             return
         self._q.put(("flash", max(50, int(ms))))
+
+    def set_paused(self, on: bool, text: str = "") -> None:
+        if self._closed.is_set():
+            return
+        self._q.put(("paused", bool(on), str(text or "")))
 
     def close(self) -> None:
         if self._closed.is_set():
@@ -588,7 +603,7 @@ class TkHud(Hud):
 
     def _hide_panel(self) -> None:
         self._hide_job = None
-        if not self._visible:
+        if self._paused or not self._visible:
             return
         self._visible = False
         try:
@@ -597,12 +612,40 @@ class TkHud(Hud):
             pass
         # The glow tick notices self._visible is False and fades itself out.
 
+    def _set_paused(self, on: bool, text: str = "") -> None:
+        """Persistent pause banner: the panel stays visible until resumed."""
+        self._paused = bool(on)
+        if on:
+            self._show()
+            try:
+                if self._hide_job is not None:
+                    self._root.after_cancel(self._hide_job)
+                self._hide_job = None
+                self._status_label.configure(text="● 已暂停", fg="#fbbf24")
+                self._now_label.configure(text=text or "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复")
+            except Exception:
+                pass
+            self._fit()
+        else:
+            try:
+                self._status_label.configure(text="● 就绪", fg="#94a3b8")
+                self._now_label.configure(text=text or "桌面控制已恢复")
+            except Exception:
+                pass
+            self._fit()
+            if self._visible:
+                self._arm_hide(self._linger_ms)
+
     def _apply(self, event: HudEvent) -> None:
         self._show()
         if event.mode:
             color = MODE_COLORS.get(event.mode, self.accent)
             self._mode_label.configure(text=event.mode, fg=color)
-        if event.kind == "mode":
+        if self._paused:
+            # Keep the persistent "● 已暂停" banner; still show the latest text.
+            if event.kind == "result":
+                self._now_label.configure(text=event.text)
+        elif event.kind == "mode":
             self._status_label.configure(text="● 观察中", fg=self.accent)
             self._now_label.configure(text=event.text)
         elif event.kind == "action":
@@ -628,6 +671,8 @@ class TkHud(Hud):
             self._log.insert("end", "%s  %s" % (stamp, ev.text), ev.level)
         self._log.configure(state="disabled")
         self._fit()
+        if self._paused:
+            return  # stay visible while paused; resume re-arms the hide timer
         # Linger after the result, then vanish.  While an action is running
         # use a longer safety timeout; the result event resets it.
         if event.kind == "action":
@@ -668,6 +713,8 @@ class TkHud(Hud):
                             pass
                     self._frame_flash_job = self._root.after(
                         int(item[1]), self._end_capture_flash)
+            elif tag == "paused":
+                self._set_paused(bool(item[1]), str(item[2]))
         except Exception as exc:  # noqa: BLE001 - effects must never break the HUD
             self._effect_error = "%s: %s" % (type(exc).__name__, exc)
 

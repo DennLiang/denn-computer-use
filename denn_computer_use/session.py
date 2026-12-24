@@ -9,7 +9,8 @@ from collections import OrderedDict
 from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional, Union
 
-from . import session_store
+from . import consent as consent_mod
+from . import control, session_store
 from .backends.base import Backend
 from .errors import DennError, ErrorCode
 from .hud import Hud, HudEvent
@@ -83,7 +84,8 @@ def _brief_diff(diff: SnapshotDiff) -> str:
 class Session:
     def __init__(self, backend: Backend, *, history: int = 8, hud: Optional[Hud] = None,
                  session_id: Optional[str] = None, persist: bool = True,
-                 settle: float = 0.08, retry_delay: float = 0.0) -> None:
+                 settle: float = 0.08, retry_delay: float = 0.0,
+                 consent: Optional[Any] = None) -> None:
         self.backend = backend
         self.history = max(1, int(history))
         self.hud = hud
@@ -97,6 +99,14 @@ class Session:
         self._last_request: Optional[Dict[str, Any]] = None
         self._last_action: Optional[str] = None
         self.current: Optional[Snapshot] = None
+        # human-takeover consent (one "control period"; see consent.py)
+        self.consent = consent if consent is not None else consent_mod.AutoConsent()
+        self._consent_granted = False
+        self._input_floor = 0
+        self._denied_at = 0.0
+        self._pending_desc = ""
+        self._act_used_input = False
+        self._paused_shown = False
 
     # -- HUD ------------------------------------------------------------
     def _emit(self, event: HudEvent) -> None:
@@ -106,6 +116,138 @@ class Session:
             self.hud.emit(event)
         except Exception:
             pass
+
+    # -- pause / resume (shared flag) + takeover consent -----------------
+    def control_state(self) -> Dict[str, Any]:
+        return control.read_state()
+
+    def observe_control_state(self) -> Dict[str, Any]:
+        """Re-read the shared pause flag; sync the HUD banner, revoke consent while paused."""
+        state = control.read_state()
+        paused = bool(state.get("paused"))
+        if paused:
+            self._revoke_consent()
+        if paused != self._paused_shown:
+            self._paused_shown = paused
+            if self.hud is not None:
+                try:
+                    self.hud.set_paused(paused, control.banner_text(state) if paused else "")
+                except Exception:  # noqa: BLE001 - visual feedback never breaks control
+                    pass
+        return state
+
+    def set_paused(self, paused: bool, *, by: str = "session", reason: str = "",
+                   seconds: Optional[float] = None) -> Dict[str, Any]:
+        state = control.set_paused(paused, by=by, reason=reason, seconds=seconds)
+        if paused:
+            self._revoke_consent()
+        self.observe_control_state()
+        if paused:
+            self._emit(HudEvent(kind="result", level="warn", text=_short(
+                "⏸ 已暂停桌面控制（%s）" % (state.get("reason") or by))))
+        else:
+            self._emit(HudEvent(kind="result", level="ok", text=_short("▶ 桌面控制已恢复（%s）" % by)))
+        return state
+
+    def toggle_paused(self, *, by: str = "user:hotkey", reason: str = "") -> Dict[str, Any]:
+        current = control.read_state()
+        return self.set_paused(not bool(current.get("paused")), by=by, reason=reason)
+
+    @property
+    def consent_granted(self) -> bool:
+        """True while a granted mouse/keyboard takeover control period is active."""
+        return bool(self._consent_granted)
+
+    def _revoke_consent(self) -> None:
+        self._consent_granted = False
+        self._input_floor = 0
+
+    def _grant_consent(self, *, grace: bool) -> None:
+        self._consent_granted = True
+        tick = consent_mod.last_input_tick()
+        self._input_floor = tick + (consent_mod.GRACE_MS if grace else 0)
+        self._denied_at = 0.0
+
+    def _ensure_consent(self, summary: str, kind: str) -> Optional[DennError]:
+        """Ask the human before an invasive action; the refusal error or None."""
+        provider = self.consent
+        if provider is None or not bool(getattr(provider, "enabled", False)):
+            return None
+        countdown = float(getattr(provider, "countdown_s", 0) or 0)
+        if countdown <= 0:
+            return None
+        if self._consent_granted:
+            if not consent_mod.tick_after(consent_mod.last_input_tick(), self._input_floor):
+                return None
+            self._revoke_consent()  # the person took the desktop back
+        if self._denied_at:
+            idle_s = float(getattr(provider, "idle_s", 10) or 0)
+            idle = consent_mod.idle_seconds()
+            if idle < idle_s:
+                return DennError(
+                    ErrorCode.USER_CONTROL,
+                    "the user is using the desktop; control stays with the user",
+                    details={"action": summary, "idle_s": round(idle, 2), "need_idle_s": idle_s},
+                )
+            self._denied_at = 0.0
+        snap = self.current
+        window = " · ".join(x for x in ((snap.app, snap.title) if snap is not None else ()) if x)
+        request = consent_mod.ConsentRequest(
+            kind=kind, summary=summary, window=window, countdown_s=countdown)
+        try:
+            answer = str(provider.ask(request))
+        except Exception:  # noqa: BLE001 - a broken prompt must fail closed
+            answer = "error"
+        if answer in ("allow", "timeout_allow"):
+            self._grant_consent(grace=(answer == "allow"))
+            return None
+        if answer == "deny":
+            self._denied_at = time.time()
+            return DennError(
+                ErrorCode.CONTROL_DENIED,
+                "the user denied the mouse/keyboard takeover",
+                details={"action": summary},
+            )
+        if answer == "user_busy":
+            self._denied_at = time.time()
+            return DennError(
+                ErrorCode.USER_CONTROL,
+                "the user is using the desktop; control stays with the user",
+                details={"action": summary},
+            )
+        return DennError(
+            ErrorCode.CONTROL_UNAVAILABLE,
+            "the consent prompt could not be shown; mouse/keyboard takeover refused",
+            details={"action": summary},
+        )
+
+    def _keyboard_guard(self, reason: str) -> None:
+        """Backend hook: called right before an unforeseen keyboard takeover (set_value fallback)."""
+        summary = self._pending_desc or reason
+        if reason and reason not in summary:
+            summary = "%s [%s]" % (summary, reason)
+        error = self._ensure_consent(summary, "keyboard")
+        if error is not None:
+            raise error
+        self._act_used_input = True
+
+    def _guard_control(self, act: Action) -> Optional[DennError]:
+        """Pre-act gate: pause flag, then takeover consent for invasive kinds."""
+        if act.kind == ActionKind.WAIT:
+            return None
+        state = self.observe_control_state()
+        if state.get("paused"):
+            details = {key: state.get(key) for key in ("by", "reason", "set_at", "until")}
+            text = "desktop control is paused"
+            if state.get("reason"):
+                text += " (reason: %s)" % state["reason"]
+            if state.get("until"):
+                text += "; auto-resume at %s" % time.strftime(
+                    "%H:%M:%S", time.localtime(float(state["until"])))
+            return DennError(ErrorCode.PAUSED_BY_USER, text, details=details)
+        if act.kind in consent_mod.INVASIVE_KINDS:
+            return self._ensure_consent(describe_action(act), act.kind)
+        return None
 
     # -- observation ----------------------------------------------------
     def list_windows(self) -> List[WindowInfo]:
@@ -266,11 +408,21 @@ class Session:
         if before is None:
             raise DennError(ErrorCode.REF_OUT_OF_SNAPSHOT, "no snapshot yet; take a snapshot first")
         self._emit(HudEvent(kind="action", text=_short(describe_action(act))))
+        refusal = self._guard_control(act)
+        if refusal is not None:
+            self._emit(HudEvent(
+                kind="result",
+                level="error",
+                text=_short("✗ %s：%s" % (refusal.code.value, refusal.message)),
+            ))
+            return ActResult(ok=False, action=act, error=refusal, snapshot_id=before.snapshot_id)
         target: Optional[Node] = None
+        self._pending_desc = describe_action(act)
+        self._act_used_input = act.kind in consent_mod.INVASIVE_KINDS
         try:
             if act.ref is not None:
                 target = self.resolve(act.ref, for_act=True)
-            effects = tuple(self.backend.act(act, target, before) or ())
+            effects = tuple(self.backend.act(act, target, before, guard=self._keyboard_guard) or ())
         except DennError as exc:
             self._emit(HudEvent(
                 kind="result",
@@ -278,6 +430,11 @@ class Session:
                 text=_short("✗ %s：%s" % (exc.code.value, exc.message)),
             ))
             return ActResult(ok=False, action=act, error=exc, snapshot_id=before.snapshot_id)
+        finally:
+            self._pending_desc = ""
+        if self._consent_granted and self._act_used_input:
+            # Real input was just injected: anything later than this tick is the person.
+            self._input_floor = consent_mod.last_input_tick()
         # Semantic actions get a brief glowing outline around the target
         # element (pointer_click already has its own cursor ripple).
         if (self.hud is not None and target is not None and target.bounds

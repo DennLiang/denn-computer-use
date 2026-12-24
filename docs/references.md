@@ -84,3 +84,21 @@
   键盘可视化、光标聚光灯——纯展示层，点击穿透、不抢焦点。
 - **Windows 11 Windows.Graphics.Capture 黄色边框**（https://techyorker.com/windows-11-screenshot-privacy-control-screen-capture-and-recording/）：
   系统在屏幕/窗口被捕获时自动画黄色通知边框——「录屏/截图时整屏黄框」就是沿用这个用户已熟悉的信号。
+
+## 9. 人机冲突控制 / 接管确认（2026-12-24 补充）
+
+参考 `D:\ai projects\other_vdesks\windows-mcp`（0.9.x 版，UAC 早期的 computer-use MCP）：
+
+- `src/windows_mcp/desktop/control_consent.py`：**子进程弹窗**（`python -I control_consent.py <秒>` +
+  topmost Tk 窗，按钮「Allow now / Deny」，关窗=拒绝，倒计时 `consent_countdown_seconds` 默认 10s；
+  退出码 10 allow / 11 deny / 12 timeout；主进程 `subprocess` 超时 kill）。独立进程避免 Tk 线程卡住
+  MCP 主循环，也方便 `-I` 隔离运行。
+- `src/windows_mcp/desktop/control.py`：控制状态机 `ControlState(ready/ai/user)` +
+  `USER_CONTROL / TAKEOVER_PENDING / CONTROL_DENIED / CONTROL_UNAVAILABLE` 业务码；
+  `begin_call()` 在每次调用前用 `GetLastInputInfo` 判断用户是否还在动键鼠；
+  同意后控制期有效直到用户物理输入收回桌面（`_last_physical_event` 晚于最后注入输入）、
+  被拒后等用户空闲 `idle_timeout_seconds`（默认 10s）才再问；`_CONSENT_GRACE_SECONDS = 1.0`
+  （点「Allow」那一下点击不算收回桌面）。
+- 借鉴到 denn 的裁剪版（design §16）：只有 pause/resume 两个 AI 工具 + `Ctrl+Alt+P` 热键 +
+  `control.json` 共享暂停态 + 侵入动作（type/press/key/pointer_click，及 set_value 的键盘退化）
+  前弹窗；不引入低电平输入钩子和全局状态机。

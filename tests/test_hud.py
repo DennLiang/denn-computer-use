@@ -28,6 +28,17 @@ class RecordingHudEffectTests(unittest.TestCase):
             ("frame", False),
         ])
 
+    def test_records_pause_banner(self):
+        hud = RecordingHud()
+        hud.set_paused(True, "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复")
+        self.assertTrue(hud.paused)
+        hud.set_paused(False)
+        self.assertFalse(hud.paused)
+        self.assertEqual(hud.effects, [
+            ("paused", True, "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复"),
+            ("paused", False, ""),
+        ])
+
     def test_identity_label_and_accent(self):
         label, accent = resolve_identity("c552d773")
         self.assertEqual(label, "#d773")
@@ -138,6 +149,21 @@ class TkHudLifecycleTests(unittest.TestCase):
             self.assertTrue(self._wait(lambda: hud._glow_alpha <= 0.02, 2.0))
             self.assertIsNone(hud._effect_error)
             self.assertIsNone(hud._pump_error)
+        finally:
+            hud.close()
+
+    def test_pause_banner_stays_visible_until_resumed(self):
+        from denn_computer_use.hud import TkHud
+        hud = TkHud(linger_ms=300)
+        try:
+            hud.set_paused(True, "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复")
+            self.assertTrue(self._wait(lambda: hud._visible, 1.5))
+            self.assertTrue(hud._paused)
+            time.sleep(0.9)  # > linger_ms: must stay visible while paused
+            self.assertTrue(hud._visible)
+            hud.set_paused(False)
+            self.assertTrue(self._wait(lambda: not hud._visible, 2.5))
+            self.assertIsNone(hud._effect_error)
         finally:
             hud.close()
 

@@ -225,6 +225,27 @@ def cmd_screenshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def _say_control(command: str, state: Dict[str, Any], as_json: bool) -> int:
+    from . import control
+    if as_json:
+        print(json.dumps(_envelope(True, command, data=state), ensure_ascii=False))
+    else:
+        print("%s: %s" % (command, control.describe(state)))
+    return 0
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    from . import control
+    state = control.set_paused(True, by="user:cli", reason=args.reason or "", seconds=args.seconds)
+    return _say_control("pause", state, args.json)
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    from . import control
+    state = control.set_paused(False, by="user:cli")
+    return _say_control("resume", state, args.json)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="denn-cu",
@@ -266,6 +287,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_shot = sub.add_parser("screenshot", help="capture the screen to a PNG (overlays excluded)")
     p_shot.add_argument("--out", help="output PNG path (default: state dir captures/)")
     p_shot.add_argument("--json", action="store_true")
+
+    p_pause = sub.add_parser("pause", help="pause desktop control (write actions refused until resumed)")
+    p_pause.add_argument("--reason", default="", help="short reason shown in status / HUD")
+    p_pause.add_argument("--seconds", type=float, default=None, help="auto-resume after N seconds")
+    p_pause.add_argument("--json", action="store_true")
+
+    p_resume = sub.add_parser("resume", help="resume desktop control after a pause")
+    p_resume.add_argument("--json", action="store_true")
     return parser
 
 
@@ -290,6 +319,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return cmd_hud_preview(args)
         if args.command == "screenshot":
             return cmd_screenshot(args)
+        if args.command == "pause":
+            return cmd_pause(args)
+        if args.command == "resume":
+            return cmd_resume(args)
     except DennError as exc:
         if getattr(args, "json", False):
             print(json.dumps(_envelope(False, args.command, error=exc), ensure_ascii=False))

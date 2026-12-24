@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..models import Action, Node, Snapshot, Surface, WindowInfo
 
@@ -36,10 +36,16 @@ class Backend(ABC):
         """Return a Snapshot with an EMPTY snapshot_id; Session stamps it."""
 
     @abstractmethod
-    def act(self, action: Action, target: Optional[Node], snapshot: Snapshot) -> Sequence[str]:
+    def act(self, action: Action, target: Optional[Node], snapshot: Snapshot, *,
+            guard: Optional[Callable[[str], None]] = None) -> Sequence[str]:
         """Execute one action; return effect lines or raise DennError.
 
         Backends must re-resolve the target against live state before
         touching anything and raise STALE_REF when the snapshot no longer
         matches (target guard / layout guard).
+
+        ``guard`` is optional: call it (with a short reason) right before any
+        real mouse/keyboard takeover that the session cannot foresee up front
+        (e.g. set_value falling back to keyboard typing).  It raises
+        DennError when the human refused / control stays with the user.
         """

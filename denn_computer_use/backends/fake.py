@@ -130,7 +130,8 @@ class FakeBackend(Backend):
         )
 
     # -- acting ------------------------------------------------------
-    def act(self, action: Action, target: Optional[Node], snapshot: Snapshot) -> Sequence[str]:
+    def act(self, action: Action, target: Optional[Node], snapshot: Snapshot, **kwargs: Any) -> Sequence[str]:
+        # No real input here, so the consent guard (kwargs["guard"]) is never called.
         if action.kind == ActionKind.WAIT:
             return ("waited %sms" % action.args.get("ms", 0),)
         if target is None:

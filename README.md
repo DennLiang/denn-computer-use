@@ -28,8 +28,18 @@
 **M1（当前，已接入 UAC 默认 MCP）**：Windows UI Automation 后端（UIA 缓存遍历）+
 Win32 输入助手 + 会话持久化 `session_resume` + 右上角 HUD（空闲自动隐藏、身份色、彩虹呼吸 glow、
 软边 ripple、keycap/typing 胶囊、语义动作高亮、整屏黄色渐变捕获边框、截屏排除）+
-纯标准库截屏 `capture.py` + stdio MCP（6 工具：`status` / `list_windows` / `snapshot` / `act` /
-`capture` / `session_resume`）+ CLI + 单测 61 条（纯标准库，零依赖）。
+纯标准库截屏 `capture.py` + stdio MCP（8 工具：`status` / `list_windows` / `snapshot` / `act` /
+`pause` / `resume` / `capture` / `session_resume`）+ CLI + 单测 105 条（纯标准库，零依赖）。
+
+- **人机冲突控制（M1.3）**：
+  - **暂停 / 恢复**：全局热键 `Ctrl+Alt+P`（被占用时自动回退 `Ctrl+Alt+Shift+P` → `Ctrl+Alt+F9` → `Ctrl+Shift+F10`，
+    实际生效键见 `status` 的 `hotkey:` 行与 HUD 横幅）、CLI `denn-cu pause [--reason ..] [--seconds N]` / `denn-cu resume`、
+    MCP 工具 `pause` / `resume`。暂停态写共享文件 `%DENN_STATE_DIR%/control.json`，所有 MCP 会话生效；暂停时
+    除 `act kind=wait` 与只读工具外一律返回 `PAUSED_BY_USER`，HUD 常驻「● 已暂停」。
+  - **接管确认**：AI 做真实键鼠动作（`type` / `press` / `key` / `pointer_click`，`set_value` 退化键盘输入）前
+    弹置顶窗「AI 请求接管鼠标/键盘」：允许 / 拒绝，10s 无人点击自动允许；倒计时内人动键鼠 → `USER_CONTROL`，
+    拒绝 → `CONTROL_DENIED`，弹窗失败 → `CONTROL_UNAVAILABLE`；允许后进入控制期不再重复弹窗，直到人动键鼠收回
+    或暂停。详见 `docs/design.md` §16。
 
 - **性能**：`IUIAutomationCacheRequest` 批量缓存遍历（单次跨进程往返取回属性与 pattern），
   动作后 80ms settle + 单次快照。实测 sandbox snapshot 935→197ms、act 1012→484ms；
@@ -68,7 +78,7 @@ cd "D:\ai projects\denn-computer-use"
 & "C:\Program Files\Python39\python.exe" -m unittest discover -s tests -v
 ```
 
-## HUD 环境开关
+## 环境开关
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -79,6 +89,11 @@ cd "D:\ai projects\denn-computer-use"
 | `DENN_HUD_EFFECTS` | `1` | 总开关；`DENN_HUD_RIPPLE/FRAME/KEYCAP/HIGHLIGHT/GLOW=0` 单独关闭 |
 | `DENN_HUD_LABEL` / `DENN_HUD_ACCENT` | 自动 | 身份标签/强调色；默认取 `VDESK_NAME`/`VDESK_PORT` 或 session id 后 4 位 + 稳定色板 |
 | `DENN_CAPTURE_DIR` | 状态目录 `captures/` | `capture screenshot` 默认输出目录 |
+| `DENN_CONSENT` | uia 开 / fake 关 | `0` 关闭接管弹窗（自动允许，e2e 用），`1` 强制开 |
+| `DENN_CONSENT_COUNTDOWN` | `10` | 接管确认倒计时秒数；`0` = 不问直接允许 |
+| `DENN_CONSENT_IDLE` | `10` | 被拒 / `USER_CONTROL` 后需用户空闲多少秒才会再次弹窗 |
+| `DENN_PAUSE_HOTKEY` | 自动回退链 | 指定暂停热键（如 `ctrl+alt+p`）；不设则依次尝试 `ctrl+alt+p` → `ctrl+alt+shift+p` → `ctrl+alt+f9` → `ctrl+shift+f10` |
+| `DENN_STATE_DIR` | `~/.denn-computer-use` | 共享状态目录：`control.json`（暂停态）、`sessions/`、`captures/` |
 
 ## 目录结构
 
@@ -87,13 +102,17 @@ denn_computer_use/
   __init__.py / __main__.py
   errors.py          统一错误码（DennError）
   models.py          Node / Snapshot / Ref / Action / ActResult / SnapshotDiff
-  session.py         Session：snapshot / act(refresh+diff) / ref 校验 / HUD 事件 / resume
+  session.py         Session：snapshot / act(refresh+diff) / ref 校验 / HUD 事件 / 暂停与接管守卫
   session_store.py   会话 JSON 持久化（原子写、最多 20 条）
-  mcp_server.py      stdio MCP（status / list_windows / snapshot / act / capture / session_resume）
+  control.py         共享暂停态 control.json（读/写/描述/HUD 横幅）
+  consent.py         接管确认判定：DialogConsent / AutoConsent / 用户输入空闲检测
+  consent_dialog.py  独立 Tk 子进程：允许/拒绝弹窗（10s 倒计时，退出码 10/11/12）
+  hotkey.py          全局暂停热键（RegisterHotKey + PeekMessage 轮询线程，自动回退候选键）
+  mcp_server.py      stdio MCP（status / list_windows / snapshot / act / pause / resume / capture / session_resume）
   ladder.py          快慢阶梯 Tier 与路由策略（surface → HUD 模式标签）
   hud.py             半透明右上角 HUD + 彩虹呼吸 glow + 软边 ripple / keycap / 元素高亮 / 黄色渐变边框；NullHud/RecordingHud
   capture.py         纯标准库 GDI 截屏 → PNG（GetDIBits + zlib）
-  cli.py             denn-cu CLI（demo / snapshot / backends / hud-preview / screenshot）
+  cli.py             denn-cu CLI（demo / snapshot / backends / hud-preview / screenshot / pause / resume）
   backends/
     base.py          Backend 抽象接口
     fake.py          内存演示后端（Demo Notes）
@@ -101,7 +120,7 @@ denn_computer_use/
     _win32.py        Win32 助手：真实点击 / 缓动指针 / 键盘输入 / 输入观测与 keycap 文案
 tools/
   uia_sandbox.py     组件靶场（多类 Win32/Tk 控件，供 e2e 操纵验证）
-  uac_mcp_e2e.py     UAC MCP 端到端脚本（6 工具全链路 + capture + session_resume）
+  uac_mcp_e2e.py     UAC MCP 端到端脚本（8 工具全链路 + pause/resume + capture + session_resume）
 tests/               纯 unittest
 docs/
   design.md          设计：对象模型、协议、错误码、阶梯、后端要点、里程碑

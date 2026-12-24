@@ -138,6 +138,10 @@ Node 字段：
 | `AMBIGUOUS_TARGET` | 多窗口/多元素匹配 | 否（指定 window_id） |
 | `NOT_SUPPORTED` | 该元素/后端不支持该动作 | 否 |
 | `DISABLED` | 元素已禁用 | 否 |
+| `PAUSED_BY_USER` | 桌面控制被暂停（热键 `Ctrl+Alt+P` / `pause` 工具 / CLI）；除 `wait` 与只读工具外全部拒绝 | 否（等 `resume`） |
+| `CONTROL_DENIED` | 接管确认弹窗被用户点「拒绝」或关窗 | 否 |
+| `USER_CONTROL` | 用户在确认倒计时期间动了键鼠，或刚拒绝/还在用桌面（未空闲）——控制权归用户 | 否（等用户空闲） |
+| `CONTROL_UNAVAILABLE` | 接管确认弹窗无法显示（fail closed） | 否 |
 | `BLOCKED_BY_POLICY` / `NEEDS_CONFIRM` | 安全门拦截（M3） | 否 |
 | `TIMEOUT` / `BUDGET_EXCEEDED` | 后端调用超时 / 节点预算用尽 | 视情况 |
 | `BACKEND_UNAVAILABLE` | 后端未实现或环境不可用 | 否 |
@@ -325,3 +329,59 @@ class Backend(ABC):
   Tk 生命周期含 glow/frame alpha 断言）、`tests/test_capture.py`（PNG 编码与 Windows 真截屏）、
   `tests/test_mcp_server.py`（`capture` schema 与 screenshot/start/stop 分派）；
   `tools/uac_mcp_e2e.py` 断言 6 工具顺序并真实调用 `capture` 产出 PNG。
+
+## 16. 人机冲突控制：暂停/恢复 + 接管确认弹窗（M1.3）
+
+- **目标**：人不想让 AI 占用桌面时能一键叫停；AI 要接管真实鼠标键盘前先问人（允许 / 拒绝，
+  10s 无人点击自动允许）；被暂停 / 被拒时返回明确失败码，AI 知道该「等等 / 停手」。
+- **本期范围**：只加 `pause` / `resume` 两个 MCP 工具 + 全局热键 `Ctrl+Alt+P` +
+  CLI `denn-cu pause|resume` + 侵入动作确认弹窗。自动让权（人动键鼠就拒语义动作）、
+  后台/只读模式、跨进程桌面租约本期不做。
+- **共享暂停态 `control.py`**：`%DENN_STATE_DIR%/control.json`（默认 `~/.denn-computer-use/control.json`，
+  原子写）：`{paused, by, reason, set_at, until}`；`until` 到点自动失效（`pause --seconds N`）；
+  文件缺失/损坏 = 未暂停。任何进程写同一文件，`Session.act` 每次执行前读一次。
+- **入口**：
+  - 全局热键默认 `Ctrl+Alt+P`（`hotkey.py`：MCP 进程内一个 `RegisterHotKey` + `PeekMessage` 轮询线程，
+    不装低级键盘钩子，`DENN_PAUSE_HOTKEY` 可配）。**回退链**：未显式配置时按
+    `ctrl+alt+p` → `ctrl+alt+shift+p` → `ctrl+alt+f9` → `ctrl+shift+f10` 依次尝试注册，取第一个可用的
+    （实测本机 `Ctrl+Alt+P` 已被其它程序占用，RegisterHotKey 返回 1409）；全部失败则只保留轮询线程，
+    降级不报错。实际生效的键会写进 `status` 的 `hotkey:` 行、MCP 启动 stderr 日志和 HUD 暂停横幅
+    （`control.set_hotkey_label`，全部失败时横幅提示 `denn-cu resume`）→
+    `Session.toggle_paused(by="user:hotkey")`；
+  - MCP 工具 `pause(reason?, seconds?)` / `resume()`（`by=ai:pause` / `ai:resume`，返回状态文案）；
+  - CLI `denn-cu pause [--reason ...] [--seconds N]` / `denn-cu resume`（`by=user:cli`）。
+  - 同一个线程每 ~0.1s 检查 `control.json`：其它进程（CLI）暂停/恢复时 HUD 也能立即同步。
+- **暂停语义**：`Session.act` 前置守卫 `_guard_control`：`paused` 时除 `wait` 外的所有动作
+  （含 click / set_value 等语义动作）返回 `PAUSED_BY_USER`（details: `by/reason/set_at/until`）；
+  只读工具 `status / list_windows / snapshot / session_resume` 与 `capture` 不受限（读不占桌面、
+  不碰键鼠）。暂停时撤销已有接管同意（控制期结束，恢复后下次侵入动作重新弹窗）。
+- **确认弹窗（参考 windows-mcp 0.9.x 的 `control_consent.py`，见 references 第 9 节）**：
+  - 触发：`INVASIVE_KINDS = {type, press, key, pointer_click}`；另外 `set_value` 在 ValuePattern
+    不可用、退化为键盘输入（`_type_via_keyboard`）时也触发——`UiaBackend.act(action, target, snapshot, guard=None)`
+    把 `guard` 传到 `_type_via_keyboard` 调 `force_foreground` 之前调用，Session 传入自己的 guard。
+  - `consent.py::DialogConsent`：子进程 `python -I consent_dialog.py <秒> <动作摘要> <窗口>` 弹置顶 Tk 窗
+    （标题「AI 请求接管鼠标/键盘」，按钮「允许」「拒绝」，关窗 = 拒绝，倒计时 N 秒后自动允许）；
+    退出码 10 allow / 11 deny / 12 timeout。
+  - 判定：`allow` → 授予控制期（`_input_floor = last_input_tick() + 1s` 宽限，点击按钮本身不算
+    「收回桌面」）；`timeout` 且倒计时期间 `GetLastInputInfo` 有物理输入 → `USER_CONTROL`
+    （人在用桌面，控制权归用户）；`timeout` 且无输入 → 授予（无人值守）；`deny` → `CONTROL_DENIED`；
+    子进程失败/超时 → `CONTROL_UNAVAILABLE`（fail closed）。
+  - 控制期：同意后后续侵入动作不再弹窗；直到 `GetLastInputInfo` 的 tick 晚于我们最后一次注入输入的
+    tick（人动了键鼠 = 收回桌面）或暂停 → 撤销同意，下次侵入动作重新弹窗。每次 act 成功且确实注入过
+    输入后把 `_input_floor` 更新为当前 tick。
+  - 拒绝冷却：被拒 / `USER_CONTROL` 后记 `_denied_at`；在用户空闲 ≥ `DENN_CONSENT_IDLE`（默认 10s）
+    之前，侵入动作直接返回 `USER_CONTROL` 不弹窗（对齐 windows-mcp `idle_timeout_seconds`）。
+  - 开关：`DENN_CONSENT=0` 关闭弹窗（自动允许，e2e 用）；默认 `uia` 后端开 / `fake` 后端关；
+    `DENN_CONSENT=1` 强制开。`DENN_CONSENT_COUNTDOWN` 默认 10s（0 = 不问直接允许）。
+  - `_win32.last_input_tick()` / `_win32.tick_now()`：`GetLastInputInfo` + `GetTickCount`（32 位回绕安全）。
+- **HUD**：`Hud.set_paused(on, text)`；暂停时面板常驻（不自动隐藏）、状态标签「● 已暂停」、
+  正文「⏸ 用户已暂停 AI 控制 · Ctrl+Alt+P 恢复」（其中键名替换为实际注册成功的键，如 `Ctrl+Alt+Shift+P`）；
+  暂停期间其它事件不覆盖状态标签、不触发隐藏；恢复后还原「● 就绪」并重新开始 linger。
+  `status` 增加 `control:`、`consent:`、`hotkey:`（未启动监听时为 `not started`）三行。
+- **MCP**：新增工具 `pause` / `resume`（工具顺序：status, list_windows, snapshot, act, pause, resume,
+  capture, session_resume）；`format_error` 给 4 个新码加 hint（`PAUSED_BY_USER`：停手等恢复、不要重试；
+  `CONTROL_DENIED`：不要重试侵入动作，改用语义动作或问用户；`USER_CONTROL`：交还用户等空闲；
+  `CONTROL_UNAVAILABLE`：改用语义动作）。
+- **测试**：`tests/test_control.py`、`tests/test_consent.py`、`tests/test_hotkey.py`（解析）；
+  `test_mcp_server` / `test_cli` / `test_hud` 增用例；`tools/uac_mcp_e2e.py` 设 `DENN_CONSENT=0`、
+  断言 8 工具顺序、pause → act 被拒 → resume 往返。

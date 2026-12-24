@@ -1,12 +1,12 @@
 ---
 name: denn-computer-use
-description: 当需要真正操作当前 Windows 桌面上的原生应用界面（点按钮、填表单、勾选、选下拉、读控件树/界面状态）时使用。通过 UAC 默认 MCP「denn-computer-use」（工具 mcp__denn-computer-use__status / list_windows / snapshot / act / capture / session_resume）以控件树优先（UI Automation 语义动作，不用鼠标、不抢焦点）；capture 负责整屏截图/录屏状态与黄色边框提示。本技能同时规定：什么时候用主桌面 computer-use、什么时候改用 vdesk 虚拟桌面；多对话并行/冲突约定；能力声明与降级阶梯；snapshot→act→diff 标准循环与 session_resume 断线恢复。
+description: 当需要真正操作当前 Windows 桌面上的原生应用界面（点按钮、填表单、勾选、选下拉、读控件树/界面状态）时使用。通过 UAC 默认 MCP「denn-computer-use」（工具 mcp__denn-computer-use__status / list_windows / snapshot / act / pause / resume / capture / session_resume）以控件树优先（UI Automation 语义动作，不用鼠标、不抢焦点）；capture 负责整屏截图/录屏状态与黄色边框提示；pause/resume 供 AI 或用户叫停/恢复控制，AI 接管真实键鼠前会弹「允许/拒绝」确认窗（10s 自动允许，被拒返回 CONTROL_DENIED）。本技能同时规定：什么时候用主桌面 computer-use、什么时候改用 vdesk 虚拟桌面；多对话并行/冲突约定；暂停与接管确认的返回码处置；能力声明与降级阶梯；snapshot→act→diff 标准循环与 session_resume 断线恢复。
 ---
 
 # denn-computer-use：控件树优先的桌面操作指南（给 AI 用）
 
 `denn-computer-use` 是 UAC 的默认 MCP（`C:\Users\xl\.uac\mcp.json` 中 `enabled=true`），
-工具全名：`mcp__denn-computer-use__{status,list_windows,snapshot,act,capture,session_resume}`。
+工具全名：`mcp__denn-computer-use__{status,list_windows,snapshot,act,pause,resume,capture,session_resume}`。
 它只做「看控件树 + 语义动作 + 校验」，**不含模型、不做规划**；规划循环在调用方。
 
 ## 1. 先选路线：什么时候用哪个工具
@@ -44,6 +44,30 @@ description: 当需要真正操作当前 Windows 桌面上的原生应用界面�
   截图/录屏用 `capture` 工具：`action="screenshot"` 整屏闪黄框（外实内渐隐 16px）并保存 PNG 返回路径；
   `action="start"` / `"stop"` 控制持续黄框（录屏期间）。
 
+## 2.1 人机冲突：暂停 / 恢复 与接管确认（必读）
+
+**用户随时可以叫停**——`Ctrl+Alt+P`（若被别的程序占用会自动回退到 `Ctrl+Alt+Shift+P`，
+实际生效键见 `status` 的 `hotkey:` 行）或 `denn-cu pause|resume`。暂停态写在共享文件
+`control.json`，**所有 MCP 进程共享**；HUD 常驻显示「● 已暂停」。
+
+- 遇到 `PAUSED_BY_USER`：**立即停手，不要重试、不要换动作绕过**（只读工具与 `act kind=wait` 仍可用）。
+  告诉用户「已暂停，等你说继续」，用户恢复（热键 / `resume`）后再继续；暂停期间仍可 `status` 看
+  `control: paused (...)`。轮询时别刷屏，隔几秒 `status` 一次或等用户消息。
+- AI 也可以调 `pause(reason?, seconds?)` 主动让出桌面（如要用户先填验证码/关弹窗），
+  算好秒数到点自动恢复，或事后自己 `resume()`。别用它当作操作失败的自动回退。
+- **接管确认**：AI 第一次做真实鼠标键盘动作（`type` / `press` / `key` / `pointer_click`，
+  以及 `set_value` 退化到键盘输入）前会弹置顶窗「AI 请求接管鼠标/键盘」：按钮「允许」「拒绝」，
+  **10 秒无人点击自动允许**；倒计时期间人动了键鼠且没点 → `USER_CONTROL`；点了拒绝 → `CONTROL_DENIED`。
+  - 同意后进入**控制期**：后续侵入动作不再弹窗，直到用户动键鼠收回桌面、或暂停/恢复。
+  - `CONTROL_DENIED`：用户明确拒绝——**不要重试同一侵入动作**，改用纯语义动作（click/set_value/
+    toggle…不碰鼠标的）；做不到就停下问用户。
+  - `USER_CONTROL`：人在用桌面——把控制权让回去，不要立刻重试；等用户空闲约 10s 后再试，
+    或直接问用户 / 改走 vdesk。
+  - `CONTROL_UNAVAILABLE`：弹窗没弹出来（如非交互桌面）——别硬来，改用语义动作或 vdesk。
+  - 想避开弹窗：优先用语义动作；`type/press/key/pointer_click` 是最后手段。`act kind=wait` 永远不弹窗。
+- `status` 会多三行：`control: active | paused (...)`、`consent: off (auto-allow...) | dialog (countdown=10, idle_after_deny=10, granted=yes|no)`、
+  `hotkey: ...`（未启动监听时 `not started`）。
+
 ## 3. 能力声明写在哪（机器可读 + 人读）
 
 - **机器可读**：每次先调 `status`，读里面的 `capabilities:` 行（后端、选择器、可用动作/pattern、不支持项）与 `session:`。
@@ -56,7 +80,8 @@ description: 当需要真正操作当前 Windows 桌面上的原生应用界面�
 
 ## 4. 标准操作循环（务必按这个顺序用工具）
 
-1. `status` —— 确认 backend=uia、hud、session_id、capabilities。
+1. `status` —— 确认 backend=uia、hud、session_id、capabilities，以及 `control:`（是否被暂停 / 被谁）、
+   `consent:`（弹窗开关、当前是否已授予控制期）、`hotkey:`（当前生效的暂停热键）。`control:` 显示 paused 就先别动。
 2. `list_windows`（可带 `app` 子串）—— 拿 `window_id`（`w:<hex>`）、app、title、pid、bounds。
 3. `snapshot` —— 选 `window_id`（或 `app`）；节点上限默认 160（5–600）。大窗口用 `interactive_only=true`
    或 `skeleton=true`；返回首行 `snapshot sXXXX ... nodes=N complete=true`，每行一个节点：
@@ -92,6 +117,8 @@ description: 当需要真正操作当前 Windows 桌面上的原生应用界面�
 - **ref 生命周期**：每次 `act`（默认 refresh）都会产生新快照，旧 ref 立即失效。
 - **不要**对浏览器网页用 UIA 点；**不要**多个对话共用主桌面；**不要**在不该动用户桌面时用主桌面
   computer-use——换 vdesk。
+- **不要**在 `PAUSED_BY_USER` / `CONTROL_DENIED` / `USER_CONTROL` 后立刻重试侵入动作（会被拒或再弹窗）；
+  先看 `status` 的 `control:` / `consent:` 行，或问用户。
 
 ## 6. 关联资料
 

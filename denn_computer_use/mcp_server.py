@@ -5,6 +5,9 @@ Tools (deliberately few, ref-first):
   - list_windows    read-only top-level window list
   - snapshot        read-only control tree of one window -> refs e1..eN
   - act             perform one action on a ref from the CURRENT snapshot
+  - pause           pause desktop control (all write actions -> PAUSED_BY_USER)
+  - resume          clear the pause flag
+  - capture         screenshot / recording border
   - session_resume  rebind a saved session's window after reconnect -> fresh snapshot
 
 Compatible with Universal AI Console's ``core.mcp_client`` (MCP 2024-11-05,
@@ -21,8 +24,10 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import __version__
+from . import control
 from .backends import create_backend, default_backend_name
 from .capture import capture_screen
+from .consent import AutoConsent, DialogConsent
 from .errors import DennError, ErrorCode
 from .hud import Hud, NullHud, TkHud
 from .models import ACTION_KINDS, Action, SnapshotDiff
@@ -39,7 +44,13 @@ _TOOL_ACT_DESC = (
     "focus, toggle, check, uncheck, select, expand, collapse, scroll (direction up/down/left/right, amount), "
     "wait (ms), press (keys, e.g. ['ctrl','s']), key (key, e.g. 'enter'), pointer_click (x, y; "
     "real cursor with eased path, pass instant=true to jump). "
-    "Semantic actions never move the mouse or steal focus unless UIA requires keyboard input."
+    "Semantic actions never move the mouse or steal focus unless UIA requires keyboard input. "
+    "Human control: while paused (the human pressed Ctrl+Alt+P or pause was called) every kind "
+    "except wait returns PAUSED_BY_USER — stop and wait for resume, do not retry. Invasive kinds "
+    "(type, press, key, pointer_click, and set_value when it falls back to typing) ask the human "
+    "first with a dialog (allow / deny / 10s countdown auto-allow): CONTROL_DENIED = the human "
+    "refused, USER_CONTROL = the human is using the desktop, CONTROL_UNAVAILABLE = no prompt "
+    "possible. On any of those stop the takeover and hand control back."
 )
 
 _TOOL_CAPTURE_DESC = (
@@ -53,6 +64,19 @@ _TOOL_RESUME_DESC = (
     "Resume a previously saved session after a reconnect: rebinds the saved window "
     "(by window_id, falling back to app/title if it was recreated) and returns a fresh "
     "snapshot with new refs. With no session_id, resumes the most recently updated session. Read-only."
+)
+
+_TOOL_PAUSE_DESC = (
+    "Pause desktop control. While paused every write action (act of any kind except wait) is "
+    "refused with PAUSED_BY_USER; read-only tools (status, list_windows, snapshot, session_resume) "
+    "and capture keep working. The human can also toggle the pause with the global hotkey "
+    "Ctrl+Alt+P or `denn-cu pause|resume`; the flag is shared by all sessions. Call this whenever "
+    "the human asks you to stop touching the computer or before handing the desktop back."
+)
+
+_TOOL_RESUME_DESC_TOOL = (
+    "Clear the pause flag set by pause / the Ctrl+Alt+P hotkey / `denn-cu pause`, so write actions "
+    "work again. A new mouse/keyboard takeover still asks the human for consent first."
 )
 
 TOOLS: List[Dict[str, Any]] = [
@@ -124,6 +148,25 @@ TOOLS: List[Dict[str, Any]] = [
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "pause",
+        "description": _TOOL_PAUSE_DESC,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "reason": {"type": "string", "description": "Optional short reason shown in status and the HUD."},
+                "seconds": {"type": "number", "description": "Optional auto-resume after this many seconds (1-86400)."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
+        "name": "resume",
+        "description": _TOOL_RESUME_DESC_TOOL,
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
     {
         "name": "capture",
@@ -199,6 +242,18 @@ def format_error(error: Optional[DennError]) -> str:
         ErrorCode.AMBIGUOUS_TARGET: "hint: pass window_id from list_windows.",
         ErrorCode.NOT_SUPPORTED: "hint: pick another node/action; this node has no such pattern.",
         ErrorCode.NOT_FOUND: "hint: call list_windows to see current window ids.",
+        ErrorCode.PAUSED_BY_USER: (
+            "hint: desktop control is paused by the human — stop and wait for resume "
+            "(Ctrl+Alt+P or the resume tool); do not retry or bypass."),
+        ErrorCode.CONTROL_DENIED: (
+            "hint: the human denied the mouse/keyboard takeover — do not retry it; ask the "
+            "human or use a non-intrusive action (click / set_value)."),
+        ErrorCode.USER_CONTROL: (
+            "hint: the human is using the desktop — stop now and hand control back; wait until "
+            "they are idle before asking again."),
+        ErrorCode.CONTROL_UNAVAILABLE: (
+            "hint: the consent prompt could not be shown — mouse/keyboard takeover refused; "
+            "use semantic actions (click / set_value) instead."),
     }.get(error.code)
     if hint:
         lines.append(hint)
@@ -267,12 +322,16 @@ class McpServer:
                 return self._snapshot(arguments), False
             if name == "act":
                 return self._act(arguments)
+            if name == "pause":
+                return self._pause(arguments)
+            if name == "resume":
+                return self._resume(arguments)
             if name == "capture":
                 return self._capture(arguments)
             if name == "session_resume":
                 return self._session_resume(arguments), False
             return ("error: unknown tool %r (available: status, list_windows, snapshot, act, "
-                    "capture, session_resume)" % name, True)
+                    "pause, resume, capture, session_resume)" % name, True)
         except DennError as exc:
             return format_error(exc), True
         except Exception as exc:  # noqa: BLE001 - never crash the server loop
@@ -307,8 +366,25 @@ class McpServer:
                 "capture=screenshot,start,stop; no_vision=true; no_cdp=true; demo_only=true")
         else:
             lines.append("capabilities: backend=%s; actions=depend-on-backend" % self.backend_name)
-        lines.append("tools: status, list_windows, snapshot, act, capture, session_resume")
+        lines.append("control: %s" % control.describe(self.session.control_state()))
+        lines.append("consent: %s" % self._consent_summary())
+        try:
+            from . import hotkey as hotkey_mod
+            lines.append("hotkey: %s" % hotkey_mod.active_status())
+        except Exception:  # noqa: BLE001 - status must never fail
+            pass
+        lines.append("tools: status, list_windows, snapshot, act, pause, resume, capture, session_resume")
         return "\n".join(lines)
+
+    def _consent_summary(self) -> str:
+        provider = self.session.consent
+        if not getattr(provider, "enabled", False):
+            return "off (auto-allow: non-desktop backend or DENN_CONSENT=0)"
+        return "dialog (countdown=%gs, idle_after_deny=%gs, granted=%s)" % (
+            float(getattr(provider, "countdown_s", 0) or 0),
+            float(getattr(provider, "idle_s", 0) or 0),
+            "yes" if self.session.consent_granted else "no",
+        )
 
     def _list_windows(self, arguments: Dict[str, Any]) -> str:
         needle = str(arguments.get("app") or "").strip().lower()
@@ -420,6 +496,30 @@ class McpServer:
                          % result.snapshot_id)
         return "\n".join(lines), False
 
+    def _pause(self, arguments: Dict[str, Any]) -> Tuple[str, bool]:
+        reason = str(arguments.get("reason") or "").strip()
+        seconds = arguments.get("seconds")
+        if seconds is not None:
+            try:
+                seconds = float(seconds)
+            except (TypeError, ValueError):
+                raise DennError(ErrorCode.INVALID_ARGS, "seconds must be a number")
+        state = self.session.set_paused(True, by="ai:pause", reason=reason, seconds=seconds)
+        return (
+            "ok: paused — %s\nnote: every write action now returns PAUSED_BY_USER; read-only tools "
+            "(status/list_windows/snapshot) and act wait still work. Call resume to clear the pause."
+            % control.describe(state),
+            False,
+        )
+
+    def _resume(self, arguments: Dict[str, Any]) -> Tuple[str, bool]:
+        state = self.session.set_paused(False, by="ai:resume")
+        return (
+            "ok: resumed — %s\nnote: mouse/keyboard takeover (type/press/key/pointer_click) still "
+            "asks the human for consent first." % control.describe(state),
+            False,
+        )
+
 
 # ---------------------------------------------------------------- stdio loop
 
@@ -468,10 +568,20 @@ def serve_stdio(server: McpServer, stdin: Any = None, stdout: Any = None) -> Non
 
 # ---------------------------------------------------------------- runtime
 
+def _build_consent(backend_name: str):
+    """Dialog consent for the real desktop (uia); off for fake / DENN_CONSENT=0."""
+    flag = os.environ.get("DENN_CONSENT", "").strip().lower()
+    if flag in ("0", "false", "off", "no"):
+        return AutoConsent()
+    if backend_name == "uia" or flag in ("1", "true", "on", "yes"):
+        return DialogConsent()
+    return AutoConsent()
+
+
 def build_runtime(backend: Optional[str] = None, *, no_hud: bool = False) -> Tuple[McpServer, Hud, bool]:
     backend_key = backend or os.environ.get("DENN_BACKEND") or default_backend_name()
     instance = create_backend(backend_key)
-    session = Session(instance, hud=None)
+    session = Session(instance, hud=None, consent=_build_consent(instance.name))
     hud_env = os.environ.get("DENN_HUD", "").strip().lower()
     use_hud = (not no_hud) and os.name == "nt" and hud_env not in ("0", "false", "off", "no")
     if use_hud:
@@ -514,13 +624,30 @@ def main(argv: Optional[List[str]] = None) -> int:
     except DennError as exc:
         print("[denn-cu] %s" % exc, file=sys.stderr, flush=True)
         return 1
-    print("[denn-cu] MCP server ready backend=%s hud=%s"
-          % (server.backend_name, "on" if use_hud else "off"), file=sys.stderr, flush=True)
+    hotkey = None
+    try:
+        from .hotkey import HotkeyListener
+        hotkey = HotkeyListener(
+            lambda: server.session.toggle_paused(by="user:hotkey"),
+            on_poll=server.session.observe_control_state,
+        ).start()
+    except Exception as exc:  # noqa: BLE001 - hotkey is best-effort
+        print("[denn-cu] hotkey listener unavailable: %s" % exc, file=sys.stderr, flush=True)
+    print("[denn-cu] MCP server ready backend=%s hud=%s hotkey=%s%s"
+          % (server.backend_name, "on" if use_hud else "off",
+             "on" if (hotkey is not None and hotkey.registered) else "off",
+             (" (%s)" % hotkey.spec) if (hotkey is not None and hotkey.registered) else ""),
+          file=sys.stderr, flush=True)
     try:
         serve_stdio(server)
     except KeyboardInterrupt:
         pass
     finally:
+        if hotkey is not None:
+            try:
+                hotkey.stop()
+            except Exception:  # noqa: BLE001
+                pass
         try:
             from .backends import _win32 as _win32_inputs
             _win32_inputs.set_input_observer(None)
