@@ -208,7 +208,7 @@ class Backend(ABC):
 
 **需求**：操作时在屏幕右上角显示半透明小窗，让使用者知道当前用什么模式、正在做什么、结果如何。
 
-- 位置：屏幕右上角（宽 380px，边距 18px），无边框、`-topmost`、`alpha≈0.86`；
+- 位置：屏幕右上角（宽 380px，边距 18px），无边框、`-topmost`、`alpha≈0.66`（M1.1 为 0.86，M1.2 起更透，见第 15 节）；
 - **只读、点击穿透、不抢焦点**：Win32 扩展样式 `WS_EX_LAYERED | WS_EX_TRANSPARENT |
   WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`；不拦截鼠标键盘；
 - 内容：
@@ -276,16 +276,52 @@ class Backend(ABC):
   到点 `_hide_panel()` withdraw；`close()` / stdin EOF 时销毁 Tk。隐藏时不接收点击、不占焦点。
 - **真实输入圆点/扩散环**：`_win32` 新增 `set_input_observer(cb)` / `_observe_input(kind, x, y)`，
   只在 `real_click`（`click`）、`send_keys` / `send_text`（`keys`）时回调；`mcp_server.build_runtime`
-  把它接到 `hud.ripple`。`TkHud.ripple(x, y, kind)` 在指针位置创建 76×76 color-key 透明顶层窗，
-  画白色圆点 + 扩散环（click 青色 `#38bdf8`、keys 琥珀色 `#fbbf24`），10 帧 × 28ms ≈ 280ms 后销毁；
-  同位置 180ms 内合并（ctrl+a + 文本输入只画一次）。UIA 语义动作（Invoke/Value/Selection/PostMessage）
-  不触发，绝不移动光标。
-- **录屏/截图黄色边框**：`Hud.capture_frame(on)` / `flash_capture(ms)` 在虚拟屏幕四边画 6px `#facc15`
-  无边框置顶点击穿透条（4 个 Toplevel，`SetWindowPos(HWND_TOPMOST)` 定位到 `SM_*VIRTUALSCREEN`）。
-  当前 denn 无 screenshot/录屏工具，接口预留给后续 vision/CDP 截图前调用 `flash_capture()` 或录屏期间
-  `capture_frame(True)`；`hud-preview --effects` 可预览两种效果。
+  把它接到 `hud.ripple`（M1.2 起为 16 帧 × 24ms 软边多层 ripple，详见第 15 节）；同位置 180ms 内合并
+  （ctrl+a + 文本输入只画一次）。UIA 语义动作（Invoke/Value/Selection/PostMessage）不触发 ripple，
+  改为目标元素高亮框，绝不移动光标。
+- **录屏/截图黄色边框**：`Hud.capture_frame(on)` / `flash_capture(ms)` 在虚拟屏幕四边画整屏黄色捕获边框
+  （M1.2 起 16px 外实内渐隐渐变带，详见第 15 节；由 `capture` MCP 工具 / `denn-cu screenshot` 调用，
+  `hud-preview --effects` 可预览）。
 - **开关**：`DENN_HUD=0` 全关；`DENN_HUD_EFFECTS=0` 关全部特效；`DENN_HUD_RIPPLE=0` / `DENN_HUD_FRAME=0` 分别关。
 - **测试**：`tests/test_hud.py`（RecordingHud effects、`_win32` observer；Tk 生命周期用例需 `DENN_TEST_GUI=1`）；
   `tools/uac_mcp_e2e.py` 末尾断言「操作后 MCP 进程有可见 HUD 顶层窗（380 宽），空闲 4s 后 0 个」。
 - **参考**：见 `docs/references.md` 第 8 节（computer-use-linux indicator / agent-desktop cursor-overlay /
   niri glow / Screen Studio / Carnac / Windows 11 capture 黄框）。
+
+## 15. HUD 视觉打磨与 5 项能力（M1.2）
+
+- **更透 + 身份色**：`TkHud` alpha 默认 `0.66`（`DENN_HUD_ALPHA`，clamp 0.35–0.95）；`resolve_identity()`
+  按优先级 `label` → `DENN_HUD_LABEL` → `VDESK_NAME`/`VDESK_PORT` → session id 后 4 位确定徽标（如 `#d773`），
+  强调色按稳定 hash 从 9 色 `ACCENT_PALETTE` 选取（`DENN_HUD_ACCENT` 可覆盖）；accent 用于面板边框、
+  模式胶囊、标题徽标与 footer，多对话/多 vdesk 一眼区分。
+- **彩虹呼吸 glow**：面板 active 期间四边各一个 15px 渐隐色带（4 内部 band 用灰色 stipple 叠出渐变），
+  色相 `(elapsed*0.36 + edge_index*0.25) % 1` 让 4 边在色环上错开 90°、约 2.8s 转一圈，alpha 随
+  `0.5+0.5*sin(2π*t/1.5)` 呼吸（0.26–0.72）；仅 16 个 canvas item 更新（90ms tick），避免拖慢 Tk 主循环；
+  面板隐藏时淡出并 withdraw。`DENN_HUD_GLOW=0` 关闭。
+- **软边 ripple**：16 帧 × 24ms，5 层同心圆（halo / ring2 / ring1 / core / dot）配合 ease-out 半径 5→44、
+  线宽渐缩与整体 alpha `(1-t)^1.5` 淡出，比实心粗环柔和；同点同 kind 180ms 内合并。
+- **keycap / typing 胶囊**：`_win32.send_keys` / `send_text` 发完触发 `ripple("keys")` +
+  `hud.keycap(text, kind, x, y)`；`keys_display(["ctrl","s"]) → "Ctrl + S"`，`typing_display(text)` →
+  `⌨ "hello world" · 11 字`（换行显示 `⏎`，截断 22 字符）。每次重建 Toplevel 避免复用残留；
+  1.1s 后自动销毁；`DENN_HUD_KEYCAP=0` 关闭。
+- **语义动作元素高亮**：`Session.act` 成功后在 refresh 前，若目标有 `bounds` 且非 `pointer_click`，
+  调 `hud.highlight(bounds, kind, label)`：独立 color-key 透明窗，pad=12，accent 外/中 stipple 框 +
+  白色 core 框，18 帧 × 24ms（前 4 帧 alpha 0.95，之后 `(1-k)^1.6` 淡出并外扩 4px）。
+  `DENN_HUD_HIGHLIGHT=0` 关闭。
+- **整屏黄色渐变捕获边框**：`capture_frame(on)` / `flash_capture(ms)` 四边各一个 16px 渐变带 Toplevel：
+  外 4px 实心 `#fde047`，向内 4 段 `#facc15` + gray75/gray50/gray25/gray12 stipple 透出 color-key 实现渐隐；
+  alpha 4 步淡入到 0.9 / 7 步淡出；`start` 持续显示、`stop` 关闭、`screenshot` 闪 350ms。
+- **截图排除**：所有 HUD 顶层窗（面板/ripple/keycap/highlight/glow/frame）创建后调用
+  `SetWindowDisplayAffinity(hwnd, 0x11)`（`WDA_EXCLUDEFROMCAPTURE`），人眼可见但不出现在
+  `capture` / 系统截图 / 录屏里；`DENN_HUD_EXCLUDE=0` 仅用于开发预览。
+- **capture 工具**：`mcp_server.py` 新增工具 `capture(action=screenshot|start|stop, path?)`（工具顺序第 5，在 `act` 与 `session_resume` 之间）：
+  `screenshot` → `flash_capture(350)` + `sleep 0.06` + `capture_screen(path)`；`capture.py` 纯标准库实现
+  （`GetDC(0)` → `BitBlt SRCCOPY|CAPTUREBLT` 虚拟屏 → `GetDIBits` 32bpp → BGRA→RGB → zlib PNG），
+  默认写入 `DENN_CAPTURE_DIR` 或状态目录 `captures/`，文件名 `denn-YYYYmmdd-HHMMSS-mmm.png`；
+  CLI 另提供 `denn-cu screenshot [--out] [--json]`。
+- **开关汇总**：`DENN_HUD_EFFECTS=0` 关全部特效；`DENN_HUD_RIPPLE/FRAME/KEYCAP/HIGHLIGHT/GLOW/EXCLUDE=0`
+  单独关闭；`DENN_HUD_ALPHA` / `DENN_HUD_LABEL` / `DENN_HUD_ACCENT`；`DENN_CAPTURE_DIR`。
+- **测试**：`tests/test_hud.py`（RecordingHud 记录 keycap/highlight、identity/accent、observer 文案；
+  Tk 生命周期含 glow/frame alpha 断言）、`tests/test_capture.py`（PNG 编码与 Windows 真截屏）、
+  `tests/test_mcp_server.py`（`capture` schema 与 screenshot/start/stop 分派）；
+  `tools/uac_mcp_e2e.py` 断言 6 工具顺序并真实调用 `capture` 产出 PNG。

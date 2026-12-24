@@ -333,7 +333,7 @@ for _index in range(1, 13):
     _VK["f%d" % _index] = 0x6F + _index
 
 
-def _parse_keys(keys: Any) -> List[int]:
+def _keys_parts(keys: Any) -> List[str]:
     if isinstance(keys, str):
         text = keys.strip()
         if "+" in text:
@@ -346,8 +346,14 @@ def _parse_keys(keys: Any) -> List[int]:
         parts = [str(part).strip() for part in keys if str(part).strip()]
     else:
         raise ValueError("keys must be a string or a list of strings")
+    if not parts:
+        raise ValueError("no keys given")
+    return parts
+
+
+def _parse_keys(keys: Any) -> List[int]:
     out: List[int] = []
-    for part in parts:
+    for part in _keys_parts(keys):
         name = part.lower()
         if name in _VK:
             out.append(_VK[name])
@@ -355,12 +361,48 @@ def _parse_keys(keys: Any) -> List[int]:
             out.append(ord(name.upper()))
         else:
             raise ValueError("unknown key %r" % part)
-    if not out:
-        raise ValueError("no keys given")
     return out
 
 
+_KEY_DISPLAY = {
+    "ctrl": "Ctrl", "control": "Ctrl", "alt": "Alt", "shift": "Shift", "win": "Win",
+    "enter": "Enter", "return": "Enter", "tab": "Tab", "esc": "Esc", "escape": "Esc",
+    "space": "Space", "backspace": "Backspace", "delete": "Del", "del": "Del",
+    "up": "↑", "down": "↓", "left": "←", "right": "→",
+    "home": "Home", "end": "End", "pageup": "PgUp", "pagedown": "PgDn",
+}
+
+
+def keys_display(keys: Any) -> str:
+    """Human-readable key chord for the HUD keycap pill (e.g. ``Ctrl + S``)."""
+    try:
+        parts = _keys_parts(keys)
+    except Exception:  # noqa: BLE001 - display helper must never raise
+        return str(keys)
+    out: List[str] = []
+    for part in parts:
+        low = part.lower()
+        if low in _KEY_DISPLAY:
+            out.append(_KEY_DISPLAY[low])
+        elif len(part) == 1:
+            out.append(part.upper())
+        else:
+            out.append(part.capitalize())
+    return " + ".join(out)
+
+
+def typing_display(text: str, limit: int = 22) -> str:
+    """Short typing pill label, e.g. ``"hello world" · 11 字``."""
+    raw = str(text)
+    flat = raw.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ⏎ ")
+    flat = " ".join(flat.split())
+    if len(flat) > limit:
+        flat = flat[: limit - 1] + "…"
+    return '"%s" · %d 字' % (flat, len(raw))
+
+
 _INPUT_OBSERVER = None
+_KEY_OBSERVER = None
 
 
 def set_input_observer(callback) -> None:
@@ -373,6 +415,17 @@ def set_input_observer(callback) -> None:
     """
     global _INPUT_OBSERVER
     _INPUT_OBSERVER = callback
+
+
+def set_key_observer(callback) -> None:
+    """Register ``callback(kind, label, x, y)`` for keycap / typing pills.
+
+    ``kind`` is ``"keys"`` (label like ``"Ctrl + S"``) or ``"typing"`` (label
+    like ``'"hello" · 5 字'``).  Same real-input-only contract as the ripple
+    observer.
+    """
+    global _KEY_OBSERVER
+    _KEY_OBSERVER = callback
 
 
 def _observe_input(kind: str, screen_x: Optional[int] = None,
@@ -391,6 +444,20 @@ def _observe_input(kind: str, screen_x: Optional[int] = None,
         pass
 
 
+def _observe_key(kind: str, label: str) -> None:
+    callback = _KEY_OBSERVER
+    if callback is None:
+        return
+    try:
+        point = w.POINT()
+        x, y = 0, 0
+        if user32.GetCursorPos(ctypes.byref(point)):
+            x, y = int(point.x), int(point.y)
+        callback(kind, label, x, y)
+    except Exception:  # noqa: BLE001 - visual feedback must never break input
+        pass
+
+
 def send_keys(keys: Any) -> None:
     """Send a key chord, e.g. ``["ctrl", "s"]`` or ``"enter"``."""
     vks = _parse_keys(keys)
@@ -402,6 +469,7 @@ def send_keys(keys: Any) -> None:
     if not _send_inputs(items):
         raise OSError("SendInput failed for keys (error=%s)" % ctypes.get_last_error())
     _observe_input("keys")
+    _observe_key("keys", keys_display(keys))
 
 
 def send_text(text: str) -> None:
@@ -419,6 +487,7 @@ def send_text(text: str) -> None:
         items.append(_unicode_input(unit, False))
         items.append(_unicode_input(unit, True))
     _observe_input("keys")
+    _observe_key("typing", typing_display(text))
     for start in range(0, len(items), 64):
         if not _send_inputs(items[start:start + 64]):
             raise OSError("SendInput failed while typing (error=%s)" % ctypes.get_last_error())

@@ -1,12 +1,12 @@
 ---
 name: denn-computer-use
-description: 当需要真正操作当前 Windows 桌面上的原生应用界面（点按钮、填表单、勾选、选下拉、读控件树/界面状态）时使用。通过 UAC 默认 MCP「denn-computer-use」（工具 mcp__denn-computer-use__status / list_windows / snapshot / act / session_resume）以控件树优先（UI Automation 语义动作，不用鼠标、不抢焦点）。本技能同时规定：什么时候用主桌面 computer-use、什么时候改用 vdesk 虚拟桌面；多对话并行/冲突约定；能力声明与降级阶梯；snapshot→act→diff 标准循环与 session_resume 断线恢复。
+description: 当需要真正操作当前 Windows 桌面上的原生应用界面（点按钮、填表单、勾选、选下拉、读控件树/界面状态）时使用。通过 UAC 默认 MCP「denn-computer-use」（工具 mcp__denn-computer-use__status / list_windows / snapshot / act / capture / session_resume）以控件树优先（UI Automation 语义动作，不用鼠标、不抢焦点）；capture 负责整屏截图/录屏状态与黄色边框提示。本技能同时规定：什么时候用主桌面 computer-use、什么时候改用 vdesk 虚拟桌面；多对话并行/冲突约定；能力声明与降级阶梯；snapshot→act→diff 标准循环与 session_resume 断线恢复。
 ---
 
 # denn-computer-use：控件树优先的桌面操作指南（给 AI 用）
 
 `denn-computer-use` 是 UAC 的默认 MCP（`C:\Users\xl\.uac\mcp.json` 中 `enabled=true`），
-工具全名：`mcp__denn-computer-use__{status,list_windows,snapshot,act,session_resume}`。
+工具全名：`mcp__denn-computer-use__{status,list_windows,snapshot,act,capture,session_resume}`。
 它只做「看控件树 + 语义动作 + 校验」，**不含模型、不做规划**；规划循环在调用方。
 
 ## 1. 先选路线：什么时候用哪个工具
@@ -35,18 +35,21 @@ description: 当需要真正操作当前 Windows 桌面上的原生应用界面�
   主桌面 Only One。
 - 操作主桌面前自检：`list_windows` 看目标窗口标题/内容是否正在被用户使用；发现用户在动键盘鼠标或窗口
   正在变化，先 `snapshot` 只读观察、或改用 vdesk，不要硬操作。
-- HUD：每个 MCP 进程在屏幕右上角显示一个只读半透明小窗（当前模式/动作/结果）；**启动不弹窗、空闲自动隐藏**
+- HUD：每个 MCP 进程在屏幕右上角显示一个只读半透明小窗（黑色底 alpha≈0.66、带会话身份徽标/强调色、当前模式/动作/结果、驱动期间四边彩虹呼吸 glow）；**启动不弹窗、空闲自动隐藏**
   （最后一次结果后约 2.5s 消失，`DENN_HUD_LINGER_MS` 可调），只有正在操作时才出现；多开仍会出现各自的 HUD，
-  这正是要求并行走 vdesk 的原因之一。
-- 输入可视化（自动，无需调用）：只有真实鼠标/键盘输入（`pointer_click`、`type` 键盘回退、`press`/`key`）才在
-  指针处画圆点 + 扩散环（点击青色 `#38bdf8` / 键盘琥珀色 `#fbbf24`，约 280ms）；UIA 语义动作不碰鼠标、不画环。
-  `capture_frame` / `flash_capture` 的整屏黄色捕获边框为后续截图/录屏预留（当前 MCP 无 screenshot 工具）。
+  这正是要求并行走 vdesk 的原因之一。HUD 与特效窗口已用 `WDA_EXCLUDEFROMCAPTURE` 排除，不会出现在截图/录屏里。
+- 操作可视化（自动，无需调用）：只有真实鼠标/键盘输入（`pointer_click`、`type` 键盘回退、`press`/`key`）才在
+  指针处画软边扩散 ripple（点击青色 `#38bdf8` / 键盘琥珀色 `#fbbf24`，约 380ms）并弹出 keycap
+  （如 `Ctrl` + `S` 键帽）/ typing 输入胶囊；UIA 语义动作不碰鼠标、不画 ripple，改为在目标元素上画渐隐高亮框。
+  截图/录屏用 `capture` 工具：`action="screenshot"` 整屏闪黄框（外实内渐隐 16px）并保存 PNG 返回路径；
+  `action="start"` / `"stop"` 控制持续黄框（录屏期间）。
 
 ## 3. 能力声明写在哪（机器可读 + 人读）
 
 - **机器可读**：每次先调 `status`，读里面的 `capabilities:` 行（后端、选择器、可用动作/pattern、不支持项）与 `session:`。
   当前 UIA 后端：`actions=click,set_value,type,focus,toggle,check,uncheck,select,expand,collapse,scroll,wait,press,key,pointer_click`；
-  `patterns=invoke,selectionitem,toggle,expandcollapse,value,scroll,scrollitem,text`；`no_vision=true; no_cdp=true`。
+  `patterns=invoke,selectionitem,toggle,expandcollapse,value,scroll,scrollitem,text`；`no_vision=true; no_cdp=true`；
+  `capture=screenshot,start,stop`。
 - **人读**：本 SKILL.md（`denn-computer-use/skills/denn-computer-use/SKILL.md` 与 `universal_ai_console/skills/denn-computer-use/SKILL.md` 同源）。
 - 节点级能力：`snapshot` 返回的每个节点带 `actions=... states=...`；`actions` 里没有的动作对该节点就是
   `NOT_SUPPORTED`，换动作或换路线，不要手点坐标。
@@ -62,7 +65,9 @@ description: 当需要真正操作当前 Windows 桌面上的原生应用界面�
    会返回新 `snapshot` id 和 `diff: +a -r ~c` 及逐条变化。
 5. 看 `diff` 判断是否生效；继续操作时用新快照里的 ref（旧 ref 一律 `REF_OUT_OF_SNAPSHOT`）。
    没变化且怀疑界面慢：`wait` 150–300ms 再 `snapshot`，不要连续盲点同一个 ref。
-6. 断线 / 换了 MCP 进程：`session_resume`（不带参=最近会话；带 `session_id`=指定会话）→ 自动按
+6. 需要留证/看像素时调 `capture`：`{"action":"screenshot"}`（可带 `path` 指定输出 PNG）→ 返回保存路径与尺寸；
+   录屏窗口用 `{"action":"start"}` 开黄框、`{"action":"stop"}` 关。控件树能判断的状态优先读 `snapshot`/`diff`。
+7. 断线 / 换了 MCP 进程：`session_resume`（不带参=最近会话；带 `session_id`=指定会话）→ 自动按
    `window_id`（找不到再按 app/title）重绑窗口并返回新快照与 refs。
 
 ### act 动作速查（语义优先，不用鼠标）

@@ -173,7 +173,7 @@ def cmd_hud_preview(args: argparse.Namespace) -> int:
     from .hud import HudEvent, TkHud
     # Keep the panel on screen for the whole preview, then let it auto-hide.
     linger_ms = int(max(float(args.seconds), 0.0) * 1000) + 1500
-    hud = TkHud(linger_ms=linger_ms)
+    hud = TkHud(linger_ms=linger_ms, identity="preview", label="preview")
     script = [
         (0.0, HudEvent(kind="mode", mode="控件树 UIA", text="观察 s1a2b3c4d · 57 个节点")),
         (0.9, HudEvent(kind="action", text="click @s1a2b3c4d:e12")),
@@ -190,21 +190,38 @@ def cmd_hud_preview(args: argparse.Namespace) -> int:
                 time.sleep(delay)
             hud.emit(event)
         if args.effects:
-            # Demo the real-input dot (click cyan / keys amber) + capture border.
+            # Demo every visual layer at once: soft click/keys ripples, keycap
+            # + typing pill, semantic target highlight, gradient yellow border
+            # (the rainbow breathing glow shows automatically while active).
             try:
                 import ctypes
                 sw = int(ctypes.windll.user32.GetSystemMetrics(0))
                 sh = int(ctypes.windll.user32.GetSystemMetrics(1))
             except Exception:
                 sw, sh = 1920, 1080
-            time.sleep(0.25)
-            hud.ripple(sw // 2, sh // 2, "click")
-            time.sleep(0.18)
-            hud.ripple(sw // 2 + 160, sh // 2 - 80, "keys")
-            hud.flash_capture(max(400, int(float(args.seconds) * 1000)))
+            time.sleep(0.15)
+            cx, cy = sw // 2, sh // 2
+            hud.ripple(cx - 120, cy, "click")
+            hud.ripple(cx + 140, cy - 40, "keys")
+            hud.keycap("Ctrl + S", "keys", cx + 180, cy + 30)
+            hud.keycap('"hello world" · 11 字', "typing", cx + 180, cy + 96)
+            hud.highlight((cx - 230, cy - 96, 420, 46), kind="click", label="保存")
+            hud.flash_capture(max(500, int(float(args.seconds) * 1000)))
         time.sleep(max(0.0, float(args.seconds)))
     finally:
         hud.close()
+    return 0
+
+
+def cmd_screenshot(args: argparse.Namespace) -> int:
+    from .capture import capture_screen
+    saved, width, height = capture_screen(args.out)
+    if args.json:
+        print(json.dumps(_envelope(True, "screenshot",
+                                   data={"path": saved, "width": width, "height": height}),
+                         ensure_ascii=False))
+    else:
+        print("screenshot saved %s  size=%dx%d" % (saved, width, height))
     return 0
 
 
@@ -244,7 +261,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_hud = sub.add_parser("hud-preview", help="preview the HUD with sample events")
     p_hud.add_argument("--seconds", type=float, default=2.0, help="seconds to hold after the scripted events")
     p_hud.add_argument("--effects", action="store_true",
-                       help="also demo real-input dot/ring and the yellow capture border")
+                       help="also demo ripples, keycaps, highlight and the gradient capture border")
+
+    p_shot = sub.add_parser("screenshot", help="capture the screen to a PNG (overlays excluded)")
+    p_shot.add_argument("--out", help="output PNG path (default: state dir captures/)")
+    p_shot.add_argument("--json", action="store_true")
     return parser
 
 
@@ -267,6 +288,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return cmd_backends(args)
         if args.command == "hud-preview":
             return cmd_hud_preview(args)
+        if args.command == "screenshot":
+            return cmd_screenshot(args)
     except DennError as exc:
         if getattr(args, "json", False):
             print(json.dumps(_envelope(False, args.command, error=exc), ensure_ascii=False))

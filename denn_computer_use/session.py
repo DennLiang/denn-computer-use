@@ -278,6 +278,14 @@ class Session:
                 text=_short("✗ %s：%s" % (exc.code.value, exc.message)),
             ))
             return ActResult(ok=False, action=act, error=exc, snapshot_id=before.snapshot_id)
+        # Semantic actions get a brief glowing outline around the target
+        # element (pointer_click already has its own cursor ripple).
+        if (self.hud is not None and target is not None and target.bounds
+                and act.kind != ActionKind.POINTER_CLICK):
+            try:
+                self.hud.highlight(target.bounds, kind=act.kind, label=target.label())
+            except Exception:  # noqa: BLE001 - visual feedback never breaks control
+                pass
         after: Optional[Snapshot] = None
         diff: Optional[SnapshotDiff] = None
         if refresh and self._last_request is not None:

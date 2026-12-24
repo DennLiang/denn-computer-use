@@ -6,11 +6,12 @@
 
 流程：
   1. 用 UAC 配置（~/.uac/mcp.json）里的 denn-computer-use 条目建 ScopedMcpManager；
-  2. status / list_windows / snapshot / act / session_resume 五个 MCP 工具全部经 mgr.call("mcp__denn-computer-use__*") 调用；
+  2. status / list_windows / snapshot / act / capture / session_resume 六个 MCP 工具全部经 mgr.call("mcp__denn-computer-use__*") 调用；
   3. 先操纵 Win32 组件靶场（输入框/按钮/复选框/单选框/列表/下拉框/键盘输入），
      再操纵 Windows 计算器（7 + 8 = 15）；
-  4. 校验 HUD 生命周期：操作后 MCP 进程有可见顶层小窗，空闲 4s 后自动隐藏为 0 个；
-  5. --hold 秒数内保持 MCP 连接，方便外部截图取证。
+  4. 校验 capture 工具：screenshot 生成真实 PNG、start/stop 黄框开关；
+  5. 校验 HUD 生命周期：操作后 MCP 进程有可见顶层小窗，空闲 4s 后自动隐藏为 0 个；
+  6. --hold 秒数内保持 MCP 连接，方便外部截图取证。
 """
 import argparse
 import os
@@ -270,7 +271,7 @@ def main():
         for s in schemas:
             f = s["function"]
             log("schema", "%s(%s)" % (f["name"], ", ".join(sorted((f.get("parameters") or {}).get("properties", {})))))
-        assert names == [PREFIX + n for n in ("status", "list_windows", "snapshot", "act", "session_resume")], names
+        assert names == [PREFIX + n for n in ("status", "list_windows", "snapshot", "act", "capture", "session_resume")], names
 
         d = Driver(mgr)
         log("tool.status", one_line(d.call("status")))
@@ -285,6 +286,26 @@ def main():
         log("tool.session_resume", "%.0fms | %s" % ((time.perf_counter() - t) * 1000, one_line(resumed.splitlines()[0], 140)))
         assert resumed.startswith("resumed session "), resumed
         assert "计算器" in resumed and "[e" in resumed, resumed.splitlines()[-3:]
+
+        # capture：整屏 PNG + 录屏黄框开关
+        import struct
+        cap_dir = os.path.join(ROOT, "var", "e2e_capture")
+        os.makedirs(cap_dir, exist_ok=True)
+        shot_path = os.path.join(cap_dir, "e2e_shot.png")
+        if os.path.exists(shot_path):
+            os.remove(shot_path)
+        log("capture.start", one_line(d.call("capture", {"action": "start"})))
+        log("capture.stop", one_line(d.call("capture", {"action": "stop"})))
+        t = time.perf_counter()
+        res = d.call("capture", {"action": "screenshot", "path": shot_path})
+        log("capture.screenshot", "%.0fms | %s" % ((time.perf_counter() - t) * 1000, one_line(res)))
+        assert os.path.exists(shot_path), shot_path
+        with open(shot_path, "rb") as fh:
+            head = fh.read(24)
+        assert head[:8] == b"\x89PNG\r\n\x1a\n", head
+        w, h = struct.unpack(">II", head[16:24])
+        assert w >= 800 and h >= 600, (w, h)
+        log("check", "capture screenshot PNG 已生成：%dx%d %d bytes" % (w, h, os.path.getsize(shot_path)))
 
         avg = lambda xs: sum(xs) / len(xs) if xs else 0.0
         log("timing", "snapshot x%d 平均 %.0fms / act x%d 平均 %.0fms（含 UAC 桥子进程管道往返）" % (

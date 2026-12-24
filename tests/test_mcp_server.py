@@ -9,6 +9,7 @@ from denn_computer_use.backends.fake import FakeBackend
 from denn_computer_use.hud import RecordingHud
 from denn_computer_use.mcp_server import McpServer, serve_stdio
 from denn_computer_use.session import Session
+from unittest import mock
 
 
 class McpServerTests(unittest.TestCase):
@@ -51,13 +52,34 @@ class McpServerTests(unittest.TestCase):
     def test_tools_list(self):
         reply = self._rpc("tools/list")
         tools = {tool["name"]: tool for tool in reply["result"]["tools"]}
-        self.assertEqual(set(tools), {"status", "list_windows", "snapshot", "act", "session_resume"})
+        self.assertEqual(set(tools), {"status", "list_windows", "snapshot", "act", "capture", "session_resume"})
         self.assertTrue(tools["snapshot"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["list_windows"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["session_resume"]["annotations"]["readOnlyHint"])
         self.assertFalse(tools["act"]["annotations"]["readOnlyHint"])
         self.assertIn("kind", tools["act"]["inputSchema"]["properties"])
+        self.assertIn("action", tools["capture"]["inputSchema"]["properties"])
         self.assertIn("session_id", tools["session_resume"]["inputSchema"]["properties"])
+
+    def test_capture_tool_start_stop_and_screenshot(self):
+        text, is_error = self._call("capture", {"action": "start"})
+        self.assertFalse(is_error)
+        self.assertIn("capture_frame on", text)
+        self.assertTrue(self.hud.frame_on)
+        text, is_error = self._call("capture", {"action": "stop"})
+        self.assertFalse(is_error)
+        self.assertFalse(self.hud.frame_on)
+        with mock.patch("denn_computer_use.mcp_server.capture_screen",
+                        return_value=("C:/tmp/shot.png", 1920, 1080)) as fake:
+            text, is_error = self._call("capture", {"action": "screenshot", "path": "C:/tmp/shot.png"})
+        self.assertFalse(is_error)
+        self.assertIn("C:/tmp/shot.png", text)
+        self.assertIn("1920x1080", text)
+        fake.assert_called_once_with("C:/tmp/shot.png")
+        self.assertIn(("flash", 350), self.hud.effects)
+        text, is_error = self._call("capture", {"action": "bogus"})
+        self.assertTrue(is_error)
+        self.assertIn("unknown capture action", text)
 
     def test_status_before_snapshot(self):
         text, is_error = self._call("status")

@@ -17,18 +17,19 @@
   查不到就 `NOT_FOUND`；后端执行前重定位失败是 `STALE_REF`。绝不猜。
 - **快慢阶梯**：`programmatic`（零模型）→ `semantic`（UIA / CDP DOM·AX，同属一档）→
   `window_message` → `vision` → `refuse`。详见 `docs/design.md`。
-- **HUD**：操作时在屏幕右上角显示半透明只读小窗，展示当前模式与最近操作、结果（`--hud`）。
-  **空闲自动隐藏**（`result` 后默认 2.5s，`DENN_HUD_LINGER_MS` 可调；MCP 启动不弹窗），不再常驻。
-- **输入可视化**：只有真实鼠标/键盘输入（`pointer_click`、`type` 键盘回退、`press`/`key`）才在指针处
-  画圆点 + 扩散环（点击青色 / 键盘琥珀色）；UIA 语义动作不移动光标、不画环。
-  `capture_frame(on)` / `flash_capture(ms)` 预留整屏黄色边框（6px `#facc15`），供后续截图/录屏调用。
+- **HUD**：操作时在屏幕右上角显示半透明只读小窗（黑色底 `alpha=0.66`，`DENN_HUD_ALPHA` 可调），展示会话身份徽标/强调色、当前模式与最近操作、结果；**启动不显示、空闲自动隐藏**（`result` 后默认 2.5s，`DENN_HUD_LINGER_MS` 可调）；驱动期间屏幕四边有**彩虹呼吸 glow**（4 边色相错开 90° 缓转）。所有 HUD 窗口使用 `WDA_EXCLUDEFROMCAPTURE` 排除出截图/录屏。
+- **操作可视化**（真实输入才出现，UIA 语义动作只亮高亮框、不碰鼠标）：
+  - 点击/按键：指针处软边扩散 ripple（click 青 `#38bdf8` / keys 琥珀 `#fbbf24`，多层渐变淡出）+ keycap 键帽胶囊（`Ctrl + S`）/ typing 输入胶囊；
+  - 语义动作：`act` 成功后目标元素的渐变高亮框（click / set_value / toggle 等随动作着色）；
+  - 截图/录屏：`capture` MCP 工具（`screenshot` / `start` / `stop`）与 `denn-cu screenshot` 命令；捕获时整屏 16px 黄色渐变边框（外 4px 实心 `#fde047` + 4 段点阵淡出），`start` 期间持续显示。
 
 ## 状态
 
 **M1（当前，已接入 UAC 默认 MCP）**：Windows UI Automation 后端（UIA 缓存遍历）+
-Win32 输入助手 + 会话持久化 `session_resume` + 右上角 HUD（空闲自动隐藏 + 真实输入 ripple + 捕获黄框）
-+ stdio MCP（5 工具：`status` / `list_windows` / `snapshot` / `act` / `session_resume`）+ CLI + 单测 55 条
-（纯标准库，零依赖）。
+Win32 输入助手 + 会话持久化 `session_resume` + 右上角 HUD（空闲自动隐藏、身份色、彩虹呼吸 glow、
+软边 ripple、keycap/typing 胶囊、语义动作高亮、整屏黄色渐变捕获边框、截屏排除）+
+纯标准库截屏 `capture.py` + stdio MCP（6 工具：`status` / `list_windows` / `snapshot` / `act` /
+`capture` / `session_resume`）+ CLI + 单测 61 条（纯标准库，零依赖）。
 
 - **性能**：`IUIAutomationCacheRequest` 批量缓存遍历（单次跨进程往返取回属性与 pattern），
   动作后 80ms settle + 单次快照。实测 sandbox snapshot 935→197ms、act 1012→484ms；
@@ -54,8 +55,11 @@ cd "D:\ai projects\denn-computer-use"
 # 带右上角半透明 HUD 的演示（约 8 秒）
 & "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use demo --hud
 
-# 只看 HUD 效果（加 --effects 同时演示圆点 ripple 与整屏黄色捕获边框）
+# 只看 HUD 效果（加 --effects 同时演示 ripple、keycap、元素高亮、整屏黄色边框）
 & "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use hud-preview --seconds 3 --effects
+
+# 截全屏到 PNG（默认存到状态目录 captures/，可用 --out 指定）
+& "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use screenshot --out var\shot.png
 
 # snapshot（JSON 信封）
 & "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use snapshot --app "Demo Notes" --json
@@ -63,6 +67,18 @@ cd "D:\ai projects\denn-computer-use"
 # 单测
 & "C:\Program Files\Python39\python.exe" -m unittest discover -s tests -v
 ```
+
+## HUD 环境开关
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `DENN_HUD` | MCP 默认开 | `0` 全关 HUD |
+| `DENN_HUD_LINGER_MS` | `2500` | 最后一条结果后停留多久自动隐藏 |
+| `DENN_HUD_ALPHA` | `0.66` | 面板底色不透明度（0.35–0.95） |
+| `DENN_HUD_EXCLUDE` | `1` | `WDA_EXCLUDEFROMCAPTURE` 把 HUD/特效排除出截图与录屏（预览截图时设 `0`） |
+| `DENN_HUD_EFFECTS` | `1` | 总开关；`DENN_HUD_RIPPLE/FRAME/KEYCAP/HIGHLIGHT/GLOW=0` 单独关闭 |
+| `DENN_HUD_LABEL` / `DENN_HUD_ACCENT` | 自动 | 身份标签/强调色；默认取 `VDESK_NAME`/`VDESK_PORT` 或 session id 后 4 位 + 稳定色板 |
+| `DENN_CAPTURE_DIR` | 状态目录 `captures/` | `capture screenshot` 默认输出目录 |
 
 ## 目录结构
 
@@ -73,18 +89,19 @@ denn_computer_use/
   models.py          Node / Snapshot / Ref / Action / ActResult / SnapshotDiff
   session.py         Session：snapshot / act(refresh+diff) / ref 校验 / HUD 事件 / resume
   session_store.py   会话 JSON 持久化（原子写、最多 20 条）
-  mcp_server.py      stdio MCP（status / list_windows / snapshot / act / session_resume）
+  mcp_server.py      stdio MCP（status / list_windows / snapshot / act / capture / session_resume）
   ladder.py          快慢阶梯 Tier 与路由策略（surface → HUD 模式标签）
-  hud.py             半透明右上角 HUD（空闲自动隐藏）+ 真实输入圆点/扩散环 + 整屏黄色捕获边框；NullHud/RecordingHud
-  cli.py             denn-cu CLI（demo / snapshot / backends / hud-preview）
+  hud.py             半透明右上角 HUD + 彩虹呼吸 glow + 软边 ripple / keycap / 元素高亮 / 黄色渐变边框；NullHud/RecordingHud
+  capture.py         纯标准库 GDI 截屏 → PNG（GetDIBits + zlib）
+  cli.py             denn-cu CLI（demo / snapshot / backends / hud-preview / screenshot）
   backends/
     base.py          Backend 抽象接口
     fake.py          内存演示后端（Demo Notes）
     uia.py           Windows UI Automation 后端（缓存遍历 + 语义动作 + 窗口消息兜底）
-    _win32.py        Win32 助手：真实点击 / 缓动指针 / 键盘输入
+    _win32.py        Win32 助手：真实点击 / 缓动指针 / 键盘输入 / 输入观测与 keycap 文案
 tools/
   uia_sandbox.py     组件靶场（多类 Win32/Tk 控件，供 e2e 操纵验证）
-  uac_mcp_e2e.py     UAC MCP 端到端脚本（5 工具全链路 + session_resume）
+  uac_mcp_e2e.py     UAC MCP 端到端脚本（6 工具全链路 + capture + session_resume）
 tests/               纯 unittest
 docs/
   design.md          设计：对象模型、协议、错误码、阶梯、后端要点、里程碑

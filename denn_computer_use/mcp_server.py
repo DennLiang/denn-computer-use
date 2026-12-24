@@ -17,10 +17,12 @@ import argparse
 import json
 import os
 import sys
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import __version__
 from .backends import create_backend, default_backend_name
+from .capture import capture_screen
 from .errors import DennError, ErrorCode
 from .hud import Hud, NullHud, TkHud
 from .models import ACTION_KINDS, Action, SnapshotDiff
@@ -38,6 +40,13 @@ _TOOL_ACT_DESC = (
     "wait (ms), press (keys, e.g. ['ctrl','s']), key (key, e.g. 'enter'), pointer_click (x, y; "
     "real cursor with eased path, pass instant=true to jump). "
     "Semantic actions never move the mouse or steal focus unless UIA requires keyboard input."
+)
+
+_TOOL_CAPTURE_DESC = (
+    "Screen capture / recording indicator. action='screenshot' flashes the yellow screen border, "
+    "captures the whole screen to a PNG (default under the state dir's captures/ folder, or 'path') "
+    "and returns the saved path; HUD overlays are excluded from capture. action='start' keeps the "
+    "yellow border on while an external recording is active; action='stop' turns it off."
 )
 
 _TOOL_RESUME_DESC = (
@@ -112,6 +121,27 @@ TOOLS: List[Dict[str, Any]] = [
                 "duration_ms": {"type": "integer", "description": "pointer_click only: eased cursor travel time in ms (default 120)."},
             },
             "required": ["kind"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "capture",
+        "description": _TOOL_CAPTURE_DESC,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["screenshot", "start", "stop"],
+                    "description": "screenshot | start (yellow recording border on) | stop",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "screenshot only: output PNG path (default: state dir captures/).",
+                },
+            },
+            "required": ["action"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False},
@@ -237,10 +267,12 @@ class McpServer:
                 return self._snapshot(arguments), False
             if name == "act":
                 return self._act(arguments)
+            if name == "capture":
+                return self._capture(arguments)
             if name == "session_resume":
                 return self._session_resume(arguments), False
             return ("error: unknown tool %r (available: status, list_windows, snapshot, act, "
-                    "session_resume)" % name, True)
+                    "capture, session_resume)" % name, True)
         except DennError as exc:
             return format_error(exc), True
         except Exception as exc:  # noqa: BLE001 - never crash the server loop
@@ -266,15 +298,16 @@ class McpServer:
                 "capabilities: surfaces=uia; selectors=window_id,app; actions=click,set_value,type,"
                 "focus,toggle,check,uncheck,select,expand,collapse,scroll,wait,press,key,pointer_click; "
                 "patterns=invoke,selectionitem,toggle,expandcollapse,value,scroll,scrollitem,text; "
-                "no_vision=true; no_cdp=true; mouse_free=true (except pointer_click)")
+                "capture=screenshot,start,stop; no_vision=true; no_cdp=true; "
+                "mouse_free=true (except pointer_click)")
         elif self.backend_name == "fake":
             lines.append(
                 "capabilities: surfaces=fake; selectors=window_id,app; actions=click,set_value,type,"
                 "focus,toggle,check,uncheck,select,expand,collapse,scroll,wait,press,key; "
-                "no_vision=true; no_cdp=true; demo_only=true")
+                "capture=screenshot,start,stop; no_vision=true; no_cdp=true; demo_only=true")
         else:
             lines.append("capabilities: backend=%s; actions=depend-on-backend" % self.backend_name)
-        lines.append("tools: status, list_windows, snapshot, act, session_resume")
+        lines.append("tools: status, list_windows, snapshot, act, capture, session_resume")
         return "\n".join(lines)
 
     def _list_windows(self, arguments: Dict[str, Any]) -> str:
@@ -323,6 +356,28 @@ class McpServer:
             lines.append("note: tree was truncated at %d nodes; raise max_nodes or pass "
                          "interactive_only=true." % len(snap.nodes))
         return lines
+
+    def _capture(self, arguments: Dict[str, Any]) -> Tuple[str, bool]:
+        action = str(arguments.get("action") or "screenshot").strip().lower()
+        hud = self.session.hud
+        if action == "start":
+            if hud is not None:
+                hud.capture_frame(True)
+            return ("ok: capture_frame on — yellow border shown while recording; "
+                    "HUD overlays stay out of captures"), False
+        if action == "stop":
+            if hud is not None:
+                hud.capture_frame(False)
+            return "ok: capture_frame off", False
+        if action == "screenshot":
+            path = arguments.get("path")
+            if hud is not None:
+                hud.flash_capture(350)
+            time.sleep(0.06)
+            saved, width, height = capture_screen(path)
+            return ("ok: screenshot saved %s  size=%dx%d  "
+                    "(overlays excluded from capture; yellow border flashed)" % (saved, width, height)), False
+        return ("error: unknown capture action %r (use screenshot | start | stop)" % action), True
 
     def _session_resume(self, arguments: Dict[str, Any]) -> str:
         session_id = arguments.get("session_id") or None
@@ -416,19 +471,32 @@ def serve_stdio(server: McpServer, stdin: Any = None, stdout: Any = None) -> Non
 def build_runtime(backend: Optional[str] = None, *, no_hud: bool = False) -> Tuple[McpServer, Hud, bool]:
     backend_key = backend or os.environ.get("DENN_BACKEND") or default_backend_name()
     instance = create_backend(backend_key)
+    session = Session(instance, hud=None)
     hud_env = os.environ.get("DENN_HUD", "").strip().lower()
     use_hud = (not no_hud) and os.name == "nt" and hud_env not in ("0", "false", "off", "no")
-    hud: Hud = TkHud() if use_hud else NullHud()
+    if use_hud:
+        # Per-session identity colour/label so parallel conversations (and
+        # vdesk hosts) are easy to tell apart on screen.
+        try:
+            hud = TkHud(identity=session.session_id)
+        except Exception:  # noqa: BLE001 - no Tk/display: fall back silently
+            hud = NullHud()
+            use_hud = False
+    else:
+        hud = NullHud()
+    session.hud = hud
     if use_hud:
         # Real mouse/keyboard input (pointer_click, type fallback, press/key)
-        # paints a dot/ring at the pointer; semantic UIA actions do not.
+        # paints a soft dot/ring at the pointer, plus a keycap/typing pill;
+        # semantic UIA actions never trigger either.
         try:
             from .backends import _win32 as _win32_inputs
             _win32_inputs.set_input_observer(
                 lambda kind, x, y: hud.ripple(x, y, kind))
+            _win32_inputs.set_key_observer(
+                lambda kind, label, x, y: hud.keycap(label, kind, x, y))
         except Exception:  # noqa: BLE001
             pass
-    session = Session(instance, hud=hud)
     server = McpServer(session, backend_name=instance.name, hud_enabled=use_hud)
     # No startup banner: the HUD stays hidden until a tool actually touches
     # the desktop (and hides itself again a moment after the result).
@@ -456,6 +524,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         try:
             from .backends import _win32 as _win32_inputs
             _win32_inputs.set_input_observer(None)
+            _win32_inputs.set_key_observer(None)
         except Exception:  # noqa: BLE001
             pass
         try:
