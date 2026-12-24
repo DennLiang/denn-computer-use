@@ -1,0 +1,267 @@
+# -*- coding: utf-8 -*-
+"""通过 UAC 自己的 MCP 桥（core.mcp_bridge）端到端调用 denn-computer-use 工具。
+
+用法（工作目录任意，用 Python39）：
+    python -X utf8 tools/uac_mcp_e2e.py --hold 4
+
+流程：
+  1. 用 UAC 配置（~/.uac/mcp.json）里的 denn-computer-use 条目建 ScopedMcpManager；
+  2. status / list_windows / snapshot / act 四个 MCP 工具全部经 mgr.call("mcp__denn-computer-use__*") 调用；
+  3. 先操纵 Win32 组件靶场（输入框/按钮/复选框/单选框/列表/下拉框/键盘输入），
+     再操纵 Windows 计算器（7 + 8 = 15）；
+  4. --hold 秒数内保持 MCP 连接（HUD 小窗可见），方便外部截图取证。
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+UAC_ROOT = r"D:\ai projects\universal_ai_console"
+if UAC_ROOT not in sys.path:
+    sys.path.insert(0, UAC_ROOT)
+from core import mcp_bridge  # noqa: E402
+
+SERVER = "denn-computer-use"
+PREFIX = "mcp__%s__" % SERVER
+SANDBOX = os.path.join(HERE, "uia_sandbox.py")
+STATUS_FILE = os.path.join(ROOT, "var", "uac_mcp_sandbox_status.json")
+
+NODE_RE = re.compile(r'\[(e\d+)\]\s+(\S+)(?:\s+"([^"]*)")?')
+
+
+def log(tag, text):
+    print("[%s] %s" % (tag, text), flush=True)
+
+
+def one_line(text, limit=180):
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def find_node(snapshot, role, name=None):
+    """在 snapshot 文本里按 role/name 找节点，返回 (ref, 整行)。"""
+    for line in snapshot.splitlines():
+        m = NODE_RE.search(line)
+        if not m or m.group(2) != role:
+            continue
+        if name is None or (m.group(3) or "") == name:
+            return m.group(1), line.strip()
+    raise AssertionError("节点不存在：role=%s name=%r\n%s" % (role, name, snapshot))
+
+
+def start_sandbox():
+    os.makedirs(os.path.dirname(STATUS_FILE), exist_ok=True)
+    if os.path.exists(STATUS_FILE):
+        os.remove(STATUS_FILE)
+    proc = subprocess.Popen(
+        [sys.executable, "-X", "utf8", SANDBOX, "--auto-close", "180",
+         "--status-file", STATUS_FILE],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        encoding="utf-8", errors="replace")
+    ready = threading.Event()
+    seen = []
+
+    def watch():
+        for line in proc.stdout:
+            seen.append(line.strip())
+            if line.startswith("ready"):
+                ready.set()
+
+    threading.Thread(target=watch, daemon=True).start()
+    if not ready.wait(10):
+        raise RuntimeError("靶场窗口启动失败：%s" % " | ".join(seen))
+    return proc
+
+
+class Driver(object):
+    def __init__(self, mgr):
+        self.mgr = mgr
+        self.snapshots = 0
+        self.acts = 0
+        self.snap_ms = []
+        self.act_ms = []
+
+    def call(self, tool, args=None):
+        res = self.mgr.call(PREFIX + tool, args or {})
+        text = res.get("content") or ""
+        if not res.get("ok"):
+            raise AssertionError("MCP 工具 %s 失败：%s" % (tool, one_line(text, 400)))
+        return text
+
+    def snap(self, app, **kw):
+        t = time.perf_counter()
+        args = {"app": app}
+        args.update(kw)
+        text = self.call("snapshot", args)
+        self.snap_ms.append((time.perf_counter() - t) * 1000)
+        self.snapshots += 1
+        return text
+
+    def act(self, kind, ref=None, **kw):
+        t = time.perf_counter()
+        args = {"kind": kind}
+        if ref is not None:
+            args["ref"] = ref
+        args.update(kw)
+        text = self.call("act", args)
+        self.act_ms.append((time.perf_counter() - t) * 1000)
+        self.acts += 1
+        return text
+
+
+def exercise_sandbox(d):
+    app = "靶场"
+    snap = d.snap(app, max_nodes=120)
+    log("sandbox.snapshot", "\n" + snap)
+
+    # 1) 输入框：ValuePattern 写入
+    edit, _ = find_node(snap, "edit")
+    out = d.act("set_value", edit, text="hello from UAC MCP")
+    log("act.set_value", one_line(out))
+    snap = d.snap(app, max_nodes=120)
+    assert "hello from UAC MCP" in snap
+    log("check", "输入框值已写入")
+
+    # 2) 按钮点击（InvokePattern）→ 状态标签 + 列表项同时变化
+    save, _ = find_node(snap, "button", "保存")
+    out = d.act("click", save)
+    log("act.click(保存)", one_line(out))
+    snap = d.snap(app, max_nodes=120)
+    assert "状态：已保存 hello from UAC MCP" in snap, snap
+    find_node(snap, "listitem", "已保存：hello from UAC MCP")
+    log("check", "状态标签与列表项均更新为已保存")
+
+    # 3) 复选框 TogglePattern
+    notify, _ = find_node(snap, "checkbox", "启用通知")
+    log("act.check", one_line(d.act("check", notify)))
+    snap = d.snap(app, max_nodes=120)
+    assert "状态：通知已启用" in snap, snap
+    log("check", "复选框已勾选且状态变为通知已启用")
+
+    # 4) 单选框 SelectionItemPattern
+    mode_b, _ = find_node(snap, "radiobutton", "模式 B")
+    log("act.click(模式 B)", one_line(d.act("click", mode_b)))
+    snap = d.snap(app, max_nodes=120)
+    _, line = find_node(snap, "radiobutton", "模式 B")
+    assert "selected" in line, line
+    log("check", "单选 模式 B 已选中")
+
+    # 5) 列表框 SelectionItemPattern
+    item_b, _ = find_node(snap, "listitem", "条目 B")
+    log("act.select(条目 B)", one_line(d.act("select", item_b)))
+    snap = d.snap(app, max_nodes=120)
+    _, line = find_node(snap, "listitem", "条目 B")
+    assert "selected" in line, line
+    log("check", "列表项 条目 B 已选中")
+
+    # 6) 下拉框：展开 → 选「高」→ 再 ValuePattern 写「中」
+    combo, _ = find_node(snap, "combobox", "优先级")
+    log("act.expand(优先级)", one_line(d.act("expand", combo)))
+    snap = d.snap(app, max_nodes=120)
+    high, _ = find_node(snap, "listitem", "高")
+    log("act.select(高)", one_line(d.act("select", high)))
+    snap = d.snap(app, max_nodes=120)
+    _, line = find_node(snap, "combobox", "优先级")
+    assert 'value="高"' in line, line
+    log("check", "下拉框 value=高")
+    combo, _ = find_node(snap, "combobox", "优先级")
+    log("act.set_value(优先级,中)", one_line(d.act("set_value", combo, text="中")))
+    snap = d.snap(app, max_nodes=120)
+    _, line = find_node(snap, "combobox", "优先级")
+    assert 'value="中"' in line, line
+    log("check", "下拉框 ValuePattern value=中")
+
+    # 7) 键盘输入路径（SendInput）：清空后用 type 写入
+    clear, _ = find_node(snap, "button", "清空")
+    d.act("click", clear)
+    snap = d.snap(app, max_nodes=120)
+    edit, _ = find_node(snap, "edit")
+    log("act.type", one_line(d.act("type", edit, text="typed via UAC")))
+    snap = d.snap(app, max_nodes=120)
+    _, line = find_node(snap, "edit")
+    assert "typed via UAC" in line, line
+    log("check", "键盘输入 typed via UAC 成功")
+
+    # 8) 过期 ref 保护：先把快照推进一代，再用上一代 snapshot id 的 ref
+    old_sid = re.search(r"snapshot (s\w+)", snap).group(1)
+    d.act("focus", edit)
+    res = d.mgr.call(PREFIX + "act", {"kind": "click", "ref": "@%s:%s" % (old_sid, edit)})
+    assert not res.get("ok"), res
+    assert "REF_OUT_OF_SNAPSHOT" in (res.get("content") or ""), res
+    log("check", "过期 ref 被拒：" + one_line(res.get("content")))
+
+
+def exercise_calculator(d):
+    app = "计算器"
+    subprocess.Popen(["calc.exe"])
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        listing = d.call("list_windows", {"app": app})
+        if re.search(r"w:[0-9a-f]+", listing):
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("计算器窗口未出现")
+    log("list_windows(计算器)", one_line(listing))
+
+    snap = d.snap(app, max_nodes=200)
+    log("calc.snapshot", "首行: " + snap.splitlines()[0] + " / 节点行数 %d" % len(snap.splitlines()))
+    seven, _ = find_node(snap, "button", "七")
+    plus, _ = find_node(snap, "button", "加")
+    eight, _ = find_node(snap, "button", "八")
+    equals, _ = find_node(snap, "button", "等于")
+    for ref in (seven, plus, eight, equals):
+        log("act.click", one_line(d.act("click", ref)))
+    snap = d.snap(app, max_nodes=200)
+    assert "显示为 15" in snap, snap
+    log("check", "计算器 7 + 8 = 15 计算成功（复用同一快照 ref 连续 4 次点击）")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--hold", type=float, default=0.0)
+    args = parser.parse_args()
+
+    sandbox = start_sandbox()
+    mgr = mcp_bridge.scoped_manager(UAC_ROOT, only={SERVER})
+    try:
+        st = mgr.status()
+        log("uac.status", str(st))
+        schemas = mgr.schemas()
+        names = [s["function"]["name"] for s in schemas]
+        log("uac.schemas", ", ".join(names))
+        for s in schemas:
+            f = s["function"]
+            log("schema", "%s(%s)" % (f["name"], ", ".join(sorted((f.get("parameters") or {}).get("properties", {})))))
+        assert names == [PREFIX + n for n in ("status", "list_windows", "snapshot", "act")], names
+
+        d = Driver(mgr)
+        log("tool.status", one_line(d.call("status")))
+        log("tool.list_windows(靶场)", one_line(d.call("list_windows", {"app": "靶场"})))
+
+        exercise_sandbox(d)
+        exercise_calculator(d)
+
+        avg = lambda xs: sum(xs) / len(xs) if xs else 0.0
+        log("timing", "snapshot x%d 平均 %.0fms / act x%d 平均 %.0fms（含 UAC 桥子进程管道往返）" % (
+            d.snapshots, avg(d.snap_ms), d.acts, avg(d.act_ms)))
+        if args.hold > 0:
+            log("hold", "保持连接 %.1fs 供截图（HUD 应显示在屏幕右上角）" % args.hold)
+            time.sleep(args.hold)
+        log("result", "E2E OK")
+    finally:
+        try:
+            mcp_bridge.close_all()
+        except Exception:
+            pass
+        if sandbox.poll() is None:
+            sandbox.terminate()
+
+
+if __name__ == "__main__":
+    main()

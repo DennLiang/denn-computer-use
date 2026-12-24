@@ -8,6 +8,7 @@ import time
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import __version__
+from .backends import create_backend
 from .backends.fake import FakeBackend
 from .errors import DennError, ErrorCode
 from .models import ActResult, Snapshot
@@ -15,7 +16,7 @@ from .session import Session, describe_action
 
 BACKENDS = [
     {"name": "fake", "available": True, "surface": "fake", "note": "in-memory demo"},
-    {"name": "uia", "available": False, "surface": "uia", "note": "Windows UIA backend (M1, planned)"},
+    {"name": "uia", "available": True, "surface": "uia", "note": "Windows UI Automation control tree (M1)"},
     {"name": "cdp", "available": False, "surface": "cdp", "note": "Chrome DevTools backend (M2, planned)"},
     {"name": "win32", "available": False, "surface": "win32", "note": "window messages (planned)"},
     {"name": "vision", "available": False, "surface": "vision", "note": "screenshot fallback (planned)"},
@@ -123,16 +124,39 @@ def cmd_demo(args: argparse.Namespace) -> int:
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
-    if args.backend != "fake":
-        raise DennError(ErrorCode.BACKEND_UNAVAILABLE,
-                        "backend %r is not implemented yet (M1/M2); available: fake" % args.backend)
-    session = Session(FakeBackend())
-    snap = session.snapshot(window_id=args.window, app=args.app, interactive_only=args.interactive)
+    backend = create_backend("fake" if args.backend == "fake" else args.backend)
+    session = Session(backend)
+    snap = session.snapshot(window_id=args.window, app=args.app, interactive_only=args.interactive,
+                            max_nodes=args.max_nodes)
     if args.json:
         print(json.dumps(_envelope(True, "snapshot", data=snap.to_dict()), ensure_ascii=False))
     else:
         _print_snapshot(snap)
     return 0
+
+
+def cmd_windows(args: argparse.Namespace) -> int:
+    backend = create_backend(args.backend)
+    windows = backend.list_windows()
+    needle = str(args.app or "").strip().lower()
+    if needle:
+        windows = [w for w in windows
+                   if needle in (w.app or "").lower() or needle in (w.title or "").lower()]
+    if args.json:
+        print(json.dumps(_envelope(True, "windows", data={"windows": [w.to_dict() for w in windows]}),
+                         ensure_ascii=False))
+    else:
+        for win in windows:
+            bounds = win.bounds or (0, 0, 0, 0)
+            print("%s  [%s]  %s  pid=%s  bounds=%d,%d,%d,%d"
+                  % (win.window_id, win.app, win.title, win.pid,
+                     bounds[0], bounds[1], bounds[2], bounds[3]))
+    return 0
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from . import mcp_server
+    return mcp_server.main(list(args.mcp_args or []))
 
 
 def cmd_backends(args: argparse.Namespace) -> int:
@@ -186,12 +210,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_backends = sub.add_parser("backends", help="list backends")
     p_backends.add_argument("--json", action="store_true")
 
-    p_snap = sub.add_parser("snapshot", help="take a snapshot (fake backend for now)")
-    p_snap.add_argument("--backend", default="fake")
+    p_snap = sub.add_parser("snapshot", help="take a snapshot of one window")
+    p_snap.add_argument("--backend", default="fake", help="fake | uia")
     p_snap.add_argument("--app")
     p_snap.add_argument("--window")
+    p_snap.add_argument("--max-nodes", type=int, default=200)
     p_snap.add_argument("-i", "--interactive", action="store_true")
     p_snap.add_argument("--json", action="store_true")
+
+    p_windows = sub.add_parser("windows", help="list visible top-level windows")
+    p_windows.add_argument("--backend", default=None, help="fake | uia (default: uia on Windows)")
+    p_windows.add_argument("--app")
+    p_windows.add_argument("--json", action="store_true")
+
+    p_mcp = sub.add_parser("mcp", help="run the stdio MCP server (for UAC / Claude Code / Codex)")
+    p_mcp.add_argument("mcp_args", nargs=argparse.REMAINDER, help="--backend fake|uia --no-hud")
 
     p_hud = sub.add_parser("hud-preview", help="preview the HUD with sample events")
     p_hud.add_argument("--seconds", type=float, default=2.0, help="seconds to hold after the scripted events")
@@ -209,6 +242,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return cmd_demo(args)
         if args.command == "snapshot":
             return cmd_snapshot(args)
+        if args.command == "windows":
+            return cmd_windows(args)
+        if args.command == "mcp":
+            return cmd_mcp(args)
         if args.command == "backends":
             return cmd_backends(args)
         if args.command == "hud-preview":

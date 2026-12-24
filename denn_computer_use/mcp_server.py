@@ -1,0 +1,399 @@
+"""Stdio MCP server for denn-computer-use (JSON-RPC 2.0, line-delimited).
+
+Tools (deliberately few, ref-first):
+  - status        read-only state + current snapshot id
+  - list_windows  read-only top-level window list
+  - snapshot      read-only control tree of one window -> refs e1..eN
+  - act           perform one action on a ref from the CURRENT snapshot
+
+Compatible with Universal AI Console's ``core.mcp_client`` (MCP 2024-11-05,
+one JSON message per line, UTF-8). Nothing except JSON-RPC goes to stdout;
+diagnostics go to stderr. The HUD is ON by default (set DENN_HUD=0 to disable).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import __version__
+from .backends import create_backend, default_backend_name
+from .errors import DennError, ErrorCode
+from .hud import Hud, HudEvent, NullHud, TkHud
+from .ladder import surface_mode_label
+from .models import ACTION_KINDS, Action, SnapshotDiff
+from .session import Session, describe_action
+
+PROTOCOL_VERSION = "2024-11-05"
+SERVER_NAME = "denn-computer-use"
+DEFAULT_MAX_NODES = 160
+
+_TOOL_ACT_DESC = (
+    "Perform ONE action on a node from the CURRENT snapshot (ref like '@s3f9ab21c:e12'). "
+    "Returns effects + refreshed snapshot id + diff; refs expire after the next act. "
+    "Kinds: click (semantic invoke/toggle/select), set_value (text), type (text, append), "
+    "focus, toggle, check, uncheck, select, expand, collapse, scroll (direction up/down/left/right, amount), "
+    "wait (ms), press (keys, e.g. ['ctrl','s']), key (key, e.g. 'enter'), pointer_click (x, y)."
+)
+
+TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "status",
+        "description": "Show denn-computer-use state: backend, HUD on/off, current snapshot id. Read-only.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "list_windows",
+        "description": (
+            "List visible top-level desktop windows with window_id, app, title, pid and bounds. "
+            "Pick a window_id and call snapshot next. Read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "app": {
+                    "type": "string",
+                    "description": "Optional filter: substring of app or title (case-insensitive).",
+                },
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "snapshot",
+        "description": (
+            "Read the accessibility control tree of ONE window and return compact nodes with refs "
+            "([e1] button \"Save\" actions=click). Refs are scoped to the returned snapshot id; "
+            "use them with act. Read-only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "window_id": {"type": "string", "description": "Window id from list_windows, e.g. 'w:1a2b3c'."},
+                "app": {"type": "string", "description": "Fallback selector: substring of app or title."},
+                "interactive_only": {"type": "boolean", "description": "Only actionable nodes (+ancestors)."},
+                "skeleton": {"type": "boolean", "description": "Only top levels + actionable nodes."},
+                "max_nodes": {"type": "integer", "description": "Node cap (default 160)."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "act",
+        "description": _TOOL_ACT_DESC,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": sorted(ACTION_KINDS)},
+                "ref": {"type": "string", "description": "Target ref from the current snapshot."},
+                "text": {"type": "string", "description": "Text for set_value / type."},
+                "keys": {"type": "array", "items": {"type": "string"}, "description": "Key chord for press."},
+                "key": {"type": "string", "description": "Single key for key."},
+                "direction": {"type": "string", "description": "Scroll direction."},
+                "amount": {"type": "integer", "description": "Scroll amount."},
+                "x": {"type": "integer", "description": "Screen x for pointer_click."},
+                "y": {"type": "integer", "description": "Screen y for pointer_click."},
+                "ms": {"type": "integer", "description": "Milliseconds for wait."},
+                "refresh": {"type": "boolean", "description": "Refresh snapshot after act (default true)."},
+            },
+            "required": ["kind"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False},
+    },
+]
+
+
+def _q(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def format_diff(diff: SnapshotDiff, limit: int = 12) -> List[str]:
+    if diff.is_empty:
+        return ["diff: no change"]
+    lines = ["diff: +%d -%d ~%d" % (len(diff.added), len(diff.removed), len(diff.changed))]
+    for change in list(diff.changed)[:limit]:
+        bits = []
+        for field_name, (before, after) in change.fields.items():
+            bits.append("%s %s -> %s" % (field_name, _q(before), _q(after)))
+        lines.append("  ~ [%s] %s %s: %s"
+                     % (change.ref, change.role, _q(change.label), "; ".join(bits)))
+    for node in list(diff.added)[:limit]:
+        suffix = (" actions=" + ",".join(node.actions)) if node.actions else ""
+        lines.append("  + [%s] %s %s%s" % (node.ref, node.role, _q(node.label()), suffix))
+    for node in list(diff.removed)[:limit]:
+        lines.append("  - [%s] %s %s" % (node.ref, node.role, _q(node.label())))
+    return lines
+
+
+def format_error(error: Optional[DennError]) -> str:
+    if error is None:
+        return "error: INTERNAL: unknown error"
+    lines = ["error: %s: %s" % (error.code.value, error.message)]
+    if error.details:
+        try:
+            lines.append("details: " + json.dumps(error.details, ensure_ascii=False))
+        except (TypeError, ValueError):
+            pass
+    hint = {
+        ErrorCode.REF_OUT_OF_SNAPSHOT: "hint: call snapshot again and use refs from the new snapshot.",
+        ErrorCode.STALE_REF: "hint: the UI changed; call snapshot again.",
+        ErrorCode.AMBIGUOUS_TARGET: "hint: pass window_id from list_windows.",
+        ErrorCode.NOT_SUPPORTED: "hint: pick another node/action; this node has no such pattern.",
+        ErrorCode.NOT_FOUND: "hint: call list_windows to see current window ids.",
+    }.get(error.code)
+    if hint:
+        lines.append(hint)
+    return "\n".join(lines)
+
+
+class McpServer:
+    """Pure message handler (no I/O) so it is easy to unit-test."""
+
+    def __init__(self, session: Session, *, backend_name: str = "", hud_enabled: bool = False,
+                 protocol_version: str = PROTOCOL_VERSION) -> None:
+        self.session = session
+        self.backend_name = backend_name or getattr(session.backend, "name", "")
+        self.hud_enabled = bool(hud_enabled)
+        self.protocol_version = protocol_version
+        self.initialized = False
+
+    # -- JSON-RPC dispatch ------------------------------------------------
+    def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        method = message.get("method")
+        has_id = "id" in message and message.get("id") is not None
+        request_id = message.get("id")
+
+        if method == "initialize":
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            version = str(params.get("protocolVersion") or self.protocol_version)
+            self.initialized = True
+            return {
+                "jsonrpc": "2.0", "id": request_id,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": SERVER_NAME, "version": __version__},
+                },
+            }
+        if method in ("notifications/initialized", "notifications/cancelled"):
+            return None
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": request_id, "result": {}}
+        if method == "tools/list":
+            return {"jsonrpc": "2.0", "id": request_id, "result": {"tools": TOOLS}}
+        if method == "tools/call":
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            name = str(params.get("name") or "")
+            arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            text, is_error = self.call_tool(name, arguments)
+            return {
+                "jsonrpc": "2.0", "id": request_id,
+                "result": {"content": [{"type": "text", "text": text}], "isError": bool(is_error)},
+            }
+        if not has_id:
+            return None
+        return {
+            "jsonrpc": "2.0", "id": request_id,
+            "error": {"code": -32601, "message": "Method not found: %s" % method},
+        }
+
+    # -- tools ------------------------------------------------------------
+    def call_tool(self, name: str, arguments: Dict[str, Any]) -> Tuple[str, bool]:
+        try:
+            if name == "status":
+                return self._status(), False
+            if name == "list_windows":
+                return self._list_windows(arguments), False
+            if name == "snapshot":
+                return self._snapshot(arguments), False
+            if name == "act":
+                return self._act(arguments)
+            return ("error: unknown tool %r (available: status, list_windows, snapshot, act)" % name, True)
+        except DennError as exc:
+            return format_error(exc), True
+        except Exception as exc:  # noqa: BLE001 - never crash the server loop
+            return "error: INTERNAL: %s: %s" % (type(exc).__name__, exc), True
+
+    def _status(self) -> str:
+        lines = [
+            "denn-computer-use %s" % __version__,
+            "backend: %s" % self.backend_name,
+            "hud: %s" % ("on" if self.hud_enabled else "off"),
+        ]
+        snap = self.session.current
+        if snap is None:
+            lines.append("snapshot: none (call snapshot first)")
+        else:
+            lines.append("snapshot: %s  window=%s  app=%s  title=%s  nodes=%d  complete=%s"
+                         % (snap.snapshot_id, snap.window_id, snap.app, _q(snap.title),
+                            len(snap.nodes), snap.complete))
+        lines.append("tools: status, list_windows, snapshot, act")
+        return "\n".join(lines)
+
+    def _list_windows(self, arguments: Dict[str, Any]) -> str:
+        needle = str(arguments.get("app") or "").strip().lower()
+        windows = self.session.list_windows()
+        if needle:
+            windows = [win for win in windows
+                       if needle in (win.app or "").lower() or needle in (win.title or "").lower()]
+        if not windows:
+            return "windows=0 (no visible window matched)"
+        lines = ["windows=%d" % len(windows)]
+        for win in windows[:40]:
+            bounds = win.bounds or (0, 0, 0, 0)
+            lines.append("%s  [%s]  %s  pid=%s  bounds=%d,%d,%d,%d"
+                         % (win.window_id, win.app, win.title, win.pid,
+                            bounds[0], bounds[1], bounds[2], bounds[3]))
+        if len(windows) > 40:
+            lines.append("... (%d more)" % (len(windows) - 40))
+        return "\n".join(lines)
+
+    def _snapshot(self, arguments: Dict[str, Any]) -> str:
+        try:
+            max_nodes = int(arguments.get("max_nodes") or DEFAULT_MAX_NODES)
+        except (TypeError, ValueError):
+            raise DennError(ErrorCode.INVALID_ARGS, "max_nodes must be an integer")
+        max_nodes = max(5, min(600, max_nodes))
+        snap = self.session.snapshot(
+            window_id=arguments.get("window_id") or None,
+            app=arguments.get("app") or None,
+            interactive_only=bool(arguments.get("interactive_only")),
+            skeleton=bool(arguments.get("skeleton")),
+            max_nodes=max_nodes,
+        )
+        lines = [
+            "snapshot %s  surface=%s  window=%s  app=%s  title=%s  nodes=%d  complete=%s"
+            % (snap.snapshot_id, snap.surface.value, snap.window_id, snap.app, _q(snap.title),
+               len(snap.nodes), str(snap.complete).lower()),
+        ]
+        lines.extend(snap.tree_lines())
+        lines.append('refs: use "@%s:eN" with act (bare "eN" also resolves to this snapshot); '
+                     "refs expire after the next act." % snap.snapshot_id)
+        if not snap.complete:
+            lines.append("note: tree was truncated at %d nodes; raise max_nodes or pass "
+                         "interactive_only=true." % len(snap.nodes))
+        return "\n".join(lines)
+
+    def _act(self, arguments: Dict[str, Any]) -> Tuple[str, bool]:
+        payload = dict(arguments or {})
+        refresh = payload.pop("refresh", True)
+        kind = str(payload.pop("kind", "") or "").strip()
+        ref = payload.pop("ref", None)
+        text = payload.pop("text", None)
+        if not kind:
+            raise DennError(ErrorCode.INVALID_ARGS, "act requires 'kind'")
+        extra = {key: value for key, value in payload.items() if value is not None}
+        action = Action(kind=kind, ref=ref, text=text, args=extra)
+        result = self.session.act(action, refresh=bool(refresh))
+        if not result.ok:
+            return format_error(result.error), True
+        lines = ["ok: %s" % describe_action(result.action)]
+        if result.effects:
+            lines.append("effects: " + "; ".join(result.effects))
+        if result.snapshot_id:
+            lines.append("snapshot: %s" % result.snapshot_id)
+        if result.diff is not None:
+            lines.extend(format_diff(result.diff))
+        if result.snapshot_id:
+            lines.append('refs: use "@%s:eN" from this snapshot; call snapshot for the full tree.'
+                         % result.snapshot_id)
+        return "\n".join(lines), False
+
+
+# ---------------------------------------------------------------- stdio loop
+
+def _write(stream: Any, payload: Dict[str, Any]) -> None:
+    data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+    stream.write(data)
+    stream.flush()
+
+
+def serve_stdio(server: McpServer, stdin: Any = None, stdout: Any = None) -> None:
+    """Read newline-delimited JSON-RPC from ``stdin`` until EOF."""
+    in_stream = stdin if stdin is not None else sys.stdin.buffer
+    out_stream = stdout if stdout is not None else sys.stdout.buffer
+    for raw in in_stream:
+        if not raw:
+            break
+        if isinstance(raw, bytes):
+            line = raw.decode("utf-8", "replace").strip()
+        else:
+            line = str(raw).strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError:
+            _write(out_stream, {"jsonrpc": "2.0", "id": None,
+                                "error": {"code": -32700, "message": "Parse error"}})
+            continue
+        if not isinstance(message, dict):
+            _write(out_stream, {"jsonrpc": "2.0", "id": None,
+                                "error": {"code": -32600, "message": "Invalid Request"}})
+            continue
+        try:
+            response = server.handle(message)
+        except Exception as exc:  # noqa: BLE001 - keep serving
+            if "id" in message and message.get("id") is not None:
+                response = {"jsonrpc": "2.0", "id": message.get("id"),
+                            "error": {"code": -32603, "message": "Internal error: %s" % exc}}
+            else:
+                response = None
+        if response is not None:
+            response.setdefault("jsonrpc", "2.0")
+            response["id"] = message.get("id")
+            _write(out_stream, response)
+
+
+# ---------------------------------------------------------------- runtime
+
+def build_runtime(backend: Optional[str] = None, *, no_hud: bool = False) -> Tuple[McpServer, Hud, bool]:
+    backend_key = backend or os.environ.get("DENN_BACKEND") or default_backend_name()
+    instance = create_backend(backend_key)
+    hud_env = os.environ.get("DENN_HUD", "").strip().lower()
+    use_hud = (not no_hud) and os.name == "nt" and hud_env not in ("0", "false", "off", "no")
+    hud: Hud = TkHud() if use_hud else NullHud()
+    session = Session(instance, hud=hud)
+    server = McpServer(session, backend_name=instance.name, hud_enabled=use_hud)
+    surface = instance.surfaces[0] if instance.surfaces else None
+    mode = surface_mode_label(surface) if surface is not None else instance.name
+    try:
+        hud.emit(HudEvent(kind="mode", mode=mode, text="MCP 已连接 · 等待操作"))
+    except Exception:  # noqa: BLE001
+        pass
+    return server, hud, use_hud
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="denn-cu-mcp", description="denn-computer-use stdio MCP server")
+    parser.add_argument("--backend", default=None, help="fake | uia (default: uia on Windows, fake elsewhere)")
+    parser.add_argument("--no-hud", action="store_true", help="disable the top-right HUD")
+    parser.add_argument("--version", action="version", version="denn-computer-use %s" % __version__)
+    args = parser.parse_args(argv)
+    try:
+        server, hud, use_hud = build_runtime(args.backend, no_hud=args.no_hud)
+    except DennError as exc:
+        print("[denn-cu] %s" % exc, file=sys.stderr, flush=True)
+        return 1
+    print("[denn-cu] MCP server ready backend=%s hud=%s"
+          % (server.backend_name, "on" if use_hud else "off"), file=sys.stderr, flush=True)
+    try:
+        serve_stdio(server)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            hud.close()
+        except Exception:  # noqa: BLE001
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
