@@ -360,6 +360,37 @@ def _parse_keys(keys: Any) -> List[int]:
     return out
 
 
+_INPUT_OBSERVER = None
+
+
+def set_input_observer(callback) -> None:
+    """Register ``callback(kind, x, y)`` for REAL mouse/keyboard input.
+
+    Called only from ``real_click`` (kind="click"), ``send_keys`` and
+    ``send_text`` (kind="keys").  Semantic / window-message actions never
+    trigger it, so the HUD can show a dot only when the pointer or keyboard
+    was actually used.  Exceptions in the callback are swallowed.
+    """
+    global _INPUT_OBSERVER
+    _INPUT_OBSERVER = callback
+
+
+def _observe_input(kind: str, screen_x: Optional[int] = None,
+                   screen_y: Optional[int] = None) -> None:
+    callback = _INPUT_OBSERVER
+    if callback is None:
+        return
+    try:
+        if screen_x is None or screen_y is None:
+            point = w.POINT()
+            if user32.GetCursorPos(ctypes.byref(point)):
+                screen_x, screen_y = int(point.x), int(point.y)
+        if screen_x is not None and screen_y is not None:
+            callback(kind, int(screen_x), int(screen_y))
+    except Exception:  # noqa: BLE001 - visual feedback must never break input
+        pass
+
+
 def send_keys(keys: Any) -> None:
     """Send a key chord, e.g. ``["ctrl", "s"]`` or ``"enter"``."""
     vks = _parse_keys(keys)
@@ -370,6 +401,7 @@ def send_keys(keys: Any) -> None:
     items.extend(_key_input(vk, True) for vk in reversed(mods))
     if not _send_inputs(items):
         raise OSError("SendInput failed for keys (error=%s)" % ctypes.get_last_error())
+    _observe_input("keys")
 
 
 def send_text(text: str) -> None:
@@ -386,6 +418,7 @@ def send_text(text: str) -> None:
             continue
         items.append(_unicode_input(unit, False))
         items.append(_unicode_input(unit, True))
+    _observe_input("keys")
     for start in range(0, len(items), 64):
         if not _send_inputs(items[start:start + 64]):
             raise OSError("SendInput failed while typing (error=%s)" % ctypes.get_last_error())
@@ -457,4 +490,5 @@ def real_click(screen_x: int, screen_y: int, *, duration: float = 0.12,
     user32.mouse_event(0x0002, 0, 0, 0, None)  # MOUSEEVENTF_LEFTDOWN
     time.sleep(0.02)
     user32.mouse_event(0x0004, 0, 0, 0, None)  # MOUSEEVENTF_LEFTUP
+    _observe_input("click", int(screen_x), int(screen_y))
     return True

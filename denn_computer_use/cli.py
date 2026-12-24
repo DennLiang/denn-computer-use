@@ -171,7 +171,9 @@ def cmd_backends(args: argparse.Namespace) -> int:
 
 def cmd_hud_preview(args: argparse.Namespace) -> int:
     from .hud import HudEvent, TkHud
-    hud = TkHud()
+    # Keep the panel on screen for the whole preview, then let it auto-hide.
+    linger_ms = int(max(float(args.seconds), 0.0) * 1000) + 1500
+    hud = TkHud(linger_ms=linger_ms)
     script = [
         (0.0, HudEvent(kind="mode", mode="控件树 UIA", text="观察 s1a2b3c4d · 57 个节点")),
         (0.9, HudEvent(kind="action", text="click @s1a2b3c4d:e12")),
@@ -187,6 +189,19 @@ def cmd_hud_preview(args: argparse.Namespace) -> int:
             if delay > 0:
                 time.sleep(delay)
             hud.emit(event)
+        if args.effects:
+            # Demo the real-input dot (click cyan / keys amber) + capture border.
+            try:
+                import ctypes
+                sw = int(ctypes.windll.user32.GetSystemMetrics(0))
+                sh = int(ctypes.windll.user32.GetSystemMetrics(1))
+            except Exception:
+                sw, sh = 1920, 1080
+            time.sleep(0.25)
+            hud.ripple(sw // 2, sh // 2, "click")
+            time.sleep(0.18)
+            hud.ripple(sw // 2 + 160, sh // 2 - 80, "keys")
+            hud.flash_capture(max(400, int(float(args.seconds) * 1000)))
         time.sleep(max(0.0, float(args.seconds)))
     finally:
         hud.close()
@@ -228,6 +243,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_hud = sub.add_parser("hud-preview", help="preview the HUD with sample events")
     p_hud.add_argument("--seconds", type=float, default=2.0, help="seconds to hold after the scripted events")
+    p_hud.add_argument("--effects", action="store_true",
+                       help="also demo real-input dot/ring and the yellow capture border")
     return parser
 
 

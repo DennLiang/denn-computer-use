@@ -66,3 +66,21 @@
 
 - vdesk：`D:\ai projects\vdesk`（隐藏桌面宿主 + `vdesk_uia2.py` 纯 ctypes IUIAutomation 通道 + CDP 会话）。
 - universal_ai_console：`D:\ai projects\universal_ai_console`（规划器 / UI 入口）。
+## 8. HUD / 输入可视化参考（2026-12-24 补充）
+
+用来设计「何时显示、显示什么、哪些不显示」：
+
+- **@agent-sh/computer-use-linux indicator**（https://www.npmjs.com/package/@agent-sh/computer-use-linux）：
+  点击穿透 overlay；软件光标只在 pointer 动作滑向目标并 ripple，AT-SPI 语义动作（perform_action /
+  set_value）只在状态 pill 提示、不移动光标；press_key 显示 keycap、type_text 显示 typing line；
+  整屏边缘 glow；截图时 overlay 不绘制，避免 agent 看到自己。
+- **vercel-labs/agent-desktop cursor-overlay**（https://agent-browser.dev/desktop/commands/system）：
+  agent cursor + click ripple + element highlight；type/set-value 后在插入点画 caret。
+- **niri-computer-use**（https://ayagmar.github.io/niri-computer-use/start/noctalia-plugin/）：
+  代理动作旁边的小机器人与 caption；驱动期间屏幕边缘柔光（glow），空闲不可见。
+- **Screen Studio**（https://screen.studio/）：点击自动放大 + 平滑光标轨迹 + 键盘快捷键 overlay。
+- **Carnac**（http://carnac.gh.miniasp.com/）、**PointerFocus**（https://mail.pointerfocus.com/）、
+  **Mouseposé**（https://preview.boinx.com/mousepose/）：点击扩散环（可配颜色/直径/时长）、
+  键盘可视化、光标聚光灯——纯展示层，点击穿透、不抢焦点。
+- **Windows 11 Windows.Graphics.Capture 黄色边框**（https://techyorker.com/windows-11-screenshot-privacy-control-screen-capture-and-recording/）：
+  系统在屏幕/窗口被捕获时自动画黄色通知边框——「录屏/截图时整屏黄框」就是沿用这个用户已熟悉的信号。

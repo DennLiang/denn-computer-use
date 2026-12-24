@@ -266,3 +266,26 @@ class Backend(ABC):
   mouse_free=true (except pointer_click)）。
 - **给 AI 的指导**：`skills/denn-computer-use/SKILL.md`（router：程序化 > 浏览器/CDP > denn 控件树 > vdesk 隔离 > 拒绝；
   单对话主桌面、多对话并行走 vdesk）。
+
+## 14. HUD 生命周期与输入可视化（M1.1）
+
+- **残留根因**：UAC 进程级 `McpManager` 会长期复用 `denn_computer_use mcp` 子进程（聊天会话结束也不退出）；
+  旧 `TkHud` 在启动时 `deiconify()` 并常显，导致 MCP 用完后右上角小窗一直留在屏幕上。
+- **空闲自动隐藏**：`TkHud` 启动时保持 withdrawn，不显示启动 banner；收到首个 HUD 事件才 `_show()`；
+  `action` 事件给 8s 安全超时，`result` 事件重置为 `linger_ms`（默认 2500ms，`DENN_HUD_LINGER_MS` 覆盖），
+  到点 `_hide_panel()` withdraw；`close()` / stdin EOF 时销毁 Tk。隐藏时不接收点击、不占焦点。
+- **真实输入圆点/扩散环**：`_win32` 新增 `set_input_observer(cb)` / `_observe_input(kind, x, y)`，
+  只在 `real_click`（`click`）、`send_keys` / `send_text`（`keys`）时回调；`mcp_server.build_runtime`
+  把它接到 `hud.ripple`。`TkHud.ripple(x, y, kind)` 在指针位置创建 76×76 color-key 透明顶层窗，
+  画白色圆点 + 扩散环（click 青色 `#38bdf8`、keys 琥珀色 `#fbbf24`），10 帧 × 28ms ≈ 280ms 后销毁；
+  同位置 180ms 内合并（ctrl+a + 文本输入只画一次）。UIA 语义动作（Invoke/Value/Selection/PostMessage）
+  不触发，绝不移动光标。
+- **录屏/截图黄色边框**：`Hud.capture_frame(on)` / `flash_capture(ms)` 在虚拟屏幕四边画 6px `#facc15`
+  无边框置顶点击穿透条（4 个 Toplevel，`SetWindowPos(HWND_TOPMOST)` 定位到 `SM_*VIRTUALSCREEN`）。
+  当前 denn 无 screenshot/录屏工具，接口预留给后续 vision/CDP 截图前调用 `flash_capture()` 或录屏期间
+  `capture_frame(True)`；`hud-preview --effects` 可预览两种效果。
+- **开关**：`DENN_HUD=0` 全关；`DENN_HUD_EFFECTS=0` 关全部特效；`DENN_HUD_RIPPLE=0` / `DENN_HUD_FRAME=0` 分别关。
+- **测试**：`tests/test_hud.py`（RecordingHud effects、`_win32` observer；Tk 生命周期用例需 `DENN_TEST_GUI=1`）；
+  `tools/uac_mcp_e2e.py` 末尾断言「操作后 MCP 进程有可见 HUD 顶层窗（380 宽），空闲 4s 后 0 个」。
+- **参考**：见 `docs/references.md` 第 8 节（computer-use-linux indicator / agent-desktop cursor-overlay /
+  niri glow / Screen Studio / Carnac / Windows 11 capture 黄框）。

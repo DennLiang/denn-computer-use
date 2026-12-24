@@ -6,10 +6,11 @@
 
 流程：
   1. 用 UAC 配置（~/.uac/mcp.json）里的 denn-computer-use 条目建 ScopedMcpManager；
-  2. status / list_windows / snapshot / act 四个 MCP 工具全部经 mgr.call("mcp__denn-computer-use__*") 调用；
+  2. status / list_windows / snapshot / act / session_resume 五个 MCP 工具全部经 mgr.call("mcp__denn-computer-use__*") 调用；
   3. 先操纵 Win32 组件靶场（输入框/按钮/复选框/单选框/列表/下拉框/键盘输入），
      再操纵 Windows 计算器（7 + 8 = 15）；
-  4. --hold 秒数内保持 MCP 连接（HUD 小窗可见），方便外部截图取证。
+  4. 校验 HUD 生命周期：操作后 MCP 进程有可见顶层小窗，空闲 4s 后自动隐藏为 0 个；
+  5. --hold 秒数内保持 MCP 连接，方便外部截图取证。
 """
 import argparse
 import os
@@ -231,6 +232,28 @@ def exercise_calculator(d):
     log("check", "计算器 7 + 8 = 15 计算成功（复用同一快照 ref 连续 4 次点击）")
 
 
+def visible_windows_of_pid(pid):
+    """All visible top-level windows owned by pid (HUD is a tool window with no title)."""
+    import ctypes
+    import ctypes.wintypes as wt
+    user32 = ctypes.windll.user32
+    rows = []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def _callback(hwnd, _lparam):
+        if user32.IsWindowVisible(hwnd):
+            owner = wt.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if int(owner.value) == int(pid):
+                rect = wt.RECT()
+                user32.GetWindowRect(hwnd, ctypes.byref(rect))
+                rows.append((int(hwnd), rect.right - rect.left, rect.bottom - rect.top))
+        return True
+
+    user32.EnumWindows(_callback, 0)
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--hold", type=float, default=0.0)
@@ -266,6 +289,22 @@ def main():
         avg = lambda xs: sum(xs) / len(xs) if xs else 0.0
         log("timing", "snapshot x%d 平均 %.0fms / act x%d 平均 %.0fms（含 UAC 桥子进程管道往返）" % (
             d.snapshots, avg(d.snap_ms), d.acts, avg(d.act_ms)))
+
+        # HUD lifecycle: visible right after activity, auto-hidden after idle lingering.
+        mcp_pid = None
+        try:
+            client = mgr._manager._servers[SERVER]["client"]
+            mcp_pid = client._proc.pid
+        except Exception:
+            pass
+        if mcp_pid:
+            now_wins = visible_windows_of_pid(mcp_pid)
+            log("hud.visible_now", "pid=%s 可见顶层窗口 %d 个：%s" % (mcp_pid, len(now_wins), now_wins))
+            assert now_wins, "HUD 应在最后一次操作后仍然短暂可见"
+            time.sleep(4.0)
+            idle_wins = visible_windows_of_pid(mcp_pid)
+            log("hud.after_idle", "空闲 4s 后可见顶层窗口 %d 个：%s" % (len(idle_wins), idle_wins))
+            assert not idle_wins, "HUD 应在结果后自动隐藏：%s" % idle_wins
         if args.hold > 0:
             log("hold", "保持连接 %.1fs 供截图（HUD 应显示在屏幕右上角）" % args.hold)
             time.sleep(args.hold)

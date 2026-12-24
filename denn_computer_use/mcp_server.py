@@ -22,8 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from . import __version__
 from .backends import create_backend, default_backend_name
 from .errors import DennError, ErrorCode
-from .hud import Hud, HudEvent, NullHud, TkHud
-from .ladder import surface_mode_label
+from .hud import Hud, NullHud, TkHud
 from .models import ACTION_KINDS, Action, SnapshotDiff
 from .session import Session, describe_action
 
@@ -420,14 +419,19 @@ def build_runtime(backend: Optional[str] = None, *, no_hud: bool = False) -> Tup
     hud_env = os.environ.get("DENN_HUD", "").strip().lower()
     use_hud = (not no_hud) and os.name == "nt" and hud_env not in ("0", "false", "off", "no")
     hud: Hud = TkHud() if use_hud else NullHud()
+    if use_hud:
+        # Real mouse/keyboard input (pointer_click, type fallback, press/key)
+        # paints a dot/ring at the pointer; semantic UIA actions do not.
+        try:
+            from .backends import _win32 as _win32_inputs
+            _win32_inputs.set_input_observer(
+                lambda kind, x, y: hud.ripple(x, y, kind))
+        except Exception:  # noqa: BLE001
+            pass
     session = Session(instance, hud=hud)
     server = McpServer(session, backend_name=instance.name, hud_enabled=use_hud)
-    surface = instance.surfaces[0] if instance.surfaces else None
-    mode = surface_mode_label(surface) if surface is not None else instance.name
-    try:
-        hud.emit(HudEvent(kind="mode", mode=mode, text="MCP 已连接 · 等待操作"))
-    except Exception:  # noqa: BLE001
-        pass
+    # No startup banner: the HUD stays hidden until a tool actually touches
+    # the desktop (and hides itself again a moment after the result).
     return server, hud, use_hud
 
 
@@ -449,6 +453,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        try:
+            from .backends import _win32 as _win32_inputs
+            _win32_inputs.set_input_observer(None)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             hud.close()
         except Exception:  # noqa: BLE001

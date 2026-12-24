@@ -18,12 +18,17 @@
 - **快慢阶梯**：`programmatic`（零模型）→ `semantic`（UIA / CDP DOM·AX，同属一档）→
   `window_message` → `vision` → `refuse`。详见 `docs/design.md`。
 - **HUD**：操作时在屏幕右上角显示半透明只读小窗，展示当前模式与最近操作、结果（`--hud`）。
+  **空闲自动隐藏**（`result` 后默认 2.5s，`DENN_HUD_LINGER_MS` 可调；MCP 启动不弹窗），不再常驻。
+- **输入可视化**：只有真实鼠标/键盘输入（`pointer_click`、`type` 键盘回退、`press`/`key`）才在指针处
+  画圆点 + 扩散环（点击青色 / 键盘琥珀色）；UIA 语义动作不移动光标、不画环。
+  `capture_frame(on)` / `flash_capture(ms)` 预留整屏黄色边框（6px `#facc15`），供后续截图/录屏调用。
 
 ## 状态
 
 **M1（当前，已接入 UAC 默认 MCP）**：Windows UI Automation 后端（UIA 缓存遍历）+
-Win32 输入助手 + 会话持久化 `session_resume` + 右上角 HUD + stdio MCP（5 工具：`status` /
-`list_windows` / `snapshot` / `act` / `session_resume`）+ CLI + 单测 52 条（纯标准库，零依赖）。
+Win32 输入助手 + 会话持久化 `session_resume` + 右上角 HUD（空闲自动隐藏 + 真实输入 ripple + 捕获黄框）
++ stdio MCP（5 工具：`status` / `list_windows` / `snapshot` / `act` / `session_resume`）+ CLI + 单测 55 条
+（纯标准库，零依赖）。
 
 - **性能**：`IUIAutomationCacheRequest` 批量缓存遍历（单次跨进程往返取回属性与 pattern），
   动作后 80ms settle + 单次快照。实测 sandbox snapshot 935→197ms、act 1012→484ms；
@@ -49,8 +54,8 @@ cd "D:\ai projects\denn-computer-use"
 # 带右上角半透明 HUD 的演示（约 8 秒）
 & "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use demo --hud
 
-# 只看 HUD 效果
-& "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use hud-preview --seconds 3
+# 只看 HUD 效果（加 --effects 同时演示圆点 ripple 与整屏黄色捕获边框）
+& "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use hud-preview --seconds 3 --effects
 
 # snapshot（JSON 信封）
 & "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use snapshot --app "Demo Notes" --json
@@ -70,7 +75,7 @@ denn_computer_use/
   session_store.py   会话 JSON 持久化（原子写、最多 20 条）
   mcp_server.py      stdio MCP（status / list_windows / snapshot / act / session_resume）
   ladder.py          快慢阶梯 Tier 与路由策略（surface → HUD 模式标签）
-  hud.py             半透明右上角 HUD：Tk 线程 + 点击穿透 + NullHud/RecordingHud
+  hud.py             半透明右上角 HUD（空闲自动隐藏）+ 真实输入圆点/扩散环 + 整屏黄色捕获边框；NullHud/RecordingHud
   cli.py             denn-cu CLI（demo / snapshot / backends / hud-preview）
   backends/
     base.py          Backend 抽象接口
