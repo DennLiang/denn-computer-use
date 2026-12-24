@@ -33,7 +33,7 @@ Win32 输入助手 + 会话持久化 `session_resume` + 右上角 HUD + stdio MC
 - **会话恢复**：`snapshot`/`act` 后自动持久化到 `%DENN_STATE_DIR%`（默认 `~/.denn-computer-use/sessions`，
   最多 20 条）；`session_resume` 按 `window_id`（兜底 app/title）重绑窗口并返回新快照。
 
-**给 AI 的指导**：仓库根 `SKILL.md`（同一份安装在 `universal_ai_console/skills/denn-computer-use/SKILL.md`）——
+**给 AI 的指导**：`skills/denn-computer-use/SKILL.md`（同一份安装在 `universal_ai_console/skills/denn-computer-use/SKILL.md`）——
 vdesk vs computer-use 路由决策、多对话并行约定、能力声明与降级阶梯、标准操作循环。
 
 ## 快速开始
@@ -90,7 +90,7 @@ docs/
 
 - [docs/design.md](docs/design.md)
 - [docs/references.md](docs/references.md)
-- [SKILL.md](SKILL.md) —— 给 AI 的使用指导（工具选择、并行约定、能力声明、操作循环）
+- [skills/denn-computer-use/SKILL.md](skills/denn-computer-use/SKILL.md) —— 给 AI 的使用指导（工具选择、并行约定、能力声明、操作循环）
 
 ## 和 vdesk / universal_ai_console 的关系
 

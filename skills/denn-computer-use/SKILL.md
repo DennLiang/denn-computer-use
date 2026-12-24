@@ -43,7 +43,7 @@ description: 当需要真正操作当前 Windows 桌面上的原生应用界面�
 - **机器可读**：每次先调 `status`，读里面的 `capabilities:` 行（后端、选择器、可用动作/pattern、不支持项）与 `session:`。
   当前 UIA 后端：`actions=click,set_value,type,focus,toggle,check,uncheck,select,expand,collapse,scroll,wait,press,key,pointer_click`；
   `patterns=invoke,selectionitem,toggle,expandcollapse,value,scroll,scrollitem,text`；`no_vision=true; no_cdp=true`。
-- **人读**：本 SKILL.md（仓库根 `SKILL.md` 与 `universal_ai_console/skills/denn-computer-use/SKILL.md` 同源）。
+- **人读**：本 SKILL.md（`denn-computer-use/skills/denn-computer-use/SKILL.md` 与 `universal_ai_console/skills/denn-computer-use/SKILL.md` 同源）。
 - 节点级能力：`snapshot` 返回的每个节点带 `actions=... states=...`；`actions` 里没有的动作对该节点就是
   `NOT_SUPPORTED`，换动作或换路线，不要手点坐标。
 

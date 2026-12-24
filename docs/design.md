@@ -264,5 +264,5 @@ class Backend(ABC):
   `instant=true` 跳过缓动，`duration_ms` 默认 120、上限 2000；语义动作不移动光标。
 - **capabilities**：`status` 输出 `session:` 与机器可读 `capabilities:`（actions/patterns/no_vision/no_cdp/
   mouse_free=true (except pointer_click)）。
-- **给 AI 的指导**：仓库根 `SKILL.md`（router：程序化 > 浏览器/CDP > denn 控件树 > vdesk 隔离 > 拒绝；
+- **给 AI 的指导**：`skills/denn-computer-use/SKILL.md`（router：程序化 > 浏览器/CDP > denn 控件树 > vdesk 隔离 > 拒绝；
   单对话主桌面、多对话并行走 vdesk）。
