@@ -209,7 +209,16 @@ def exercise_calculator(d):
         raise AssertionError("计算器窗口未出现")
     log("list_windows(计算器)", one_line(listing))
 
-    snap = d.snap(app, max_nodes=200)
+    # UWP 应用启动后控件树是逐步出现的：等到数字键就绪再继续
+    deadline = time.time() + 12
+    snap = ""
+    while time.time() < deadline:
+        snap = d.snap(app, max_nodes=200)
+        if 'button "七"' in snap and 'button "等于"' in snap:
+            break
+        time.sleep(0.4)
+    else:
+        raise AssertionError("计算器控件树未就绪：%s" % one_line(snap, 240))
     log("calc.snapshot", "首行: " + snap.splitlines()[0] + " / 节点行数 %d" % len(snap.splitlines()))
     seven, _ = find_node(snap, "button", "七")
     plus, _ = find_node(snap, "button", "加")
@@ -238,7 +247,7 @@ def main():
         for s in schemas:
             f = s["function"]
             log("schema", "%s(%s)" % (f["name"], ", ".join(sorted((f.get("parameters") or {}).get("properties", {})))))
-        assert names == [PREFIX + n for n in ("status", "list_windows", "snapshot", "act")], names
+        assert names == [PREFIX + n for n in ("status", "list_windows", "snapshot", "act", "session_resume")], names
 
         d = Driver(mgr)
         log("tool.status", one_line(d.call("status")))
@@ -246,6 +255,13 @@ def main():
 
         exercise_sandbox(d)
         exercise_calculator(d)
+
+        # session_resume：同一 MCP 会话里恢复最近保存的会话（应回到当前窗口）
+        t = time.perf_counter()
+        resumed = d.call("session_resume", {})
+        log("tool.session_resume", "%.0fms | %s" % ((time.perf_counter() - t) * 1000, one_line(resumed.splitlines()[0], 140)))
+        assert resumed.startswith("resumed session "), resumed
+        assert "计算器" in resumed and "[e" in resumed, resumed.splitlines()[-3:]
 
         avg = lambda xs: sum(xs) / len(xs) if xs else 0.0
         log("timing", "snapshot x%d 平均 %.0fms / act x%d 平均 %.0fms（含 UAC 桥子进程管道往返）" % (

@@ -1,3 +1,6 @@
+import os
+import shutil
+import tempfile
 import unittest
 
 from denn_computer_use.backends.fake import FakeBackend
@@ -10,8 +13,32 @@ from denn_computer_use.session import Session
 
 class SessionTests(unittest.TestCase):
     def setUp(self):
+        self._state_dir = tempfile.mkdtemp(prefix="denn-state-")
+        self._old_state = os.environ.get("DENN_STATE_DIR")
+        os.environ["DENN_STATE_DIR"] = self._state_dir
         self.session = Session(FakeBackend())
         self.snap = self.session.snapshot(app="demo notes")
+
+    def tearDown(self):
+        if self._old_state is None:
+            os.environ.pop("DENN_STATE_DIR", None)
+        else:
+            os.environ["DENN_STATE_DIR"] = self._old_state
+        shutil.rmtree(self._state_dir, ignore_errors=True)
+
+    def test_resume_rebinds_saved_window(self):
+        self.session.act({"kind": "set_value", "ref": "e2", "text": "draft"})
+        old_id = self.session.session_id
+        fresh = Session(FakeBackend())
+        record, snap = fresh.resume()
+        self.assertEqual(record["session_id"], old_id)
+        self.assertEqual(fresh.session_id, old_id)
+        self.assertEqual(snap.window_id, "demo-notes")
+        self.assertNotEqual(snap.snapshot_id, record["snapshot_id"])
+        self.assertIn("set_value", record["last_action"])
+        with self.assertRaises(DennError) as ctx:
+            fresh.resume("c-doesnotexist")
+        self.assertEqual(ctx.exception.code, ErrorCode.NOT_FOUND)
 
     def test_snapshot_stamps_id_and_nodes(self):
         self.assertTrue(self.snap.snapshot_id.startswith("s"))

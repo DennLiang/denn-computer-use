@@ -16,6 +16,7 @@ import ctypes.wintypes as w
 import queue
 import threading
 import time
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ..errors import DennError, ErrorCode
@@ -220,22 +221,55 @@ def _variant_value(var: VARIANT) -> Any:
     return None
 
 
-def _prop(el: Any, pid: int) -> Any:
+def _prop(el: Any, pid: int, cached: bool = False) -> Any:
     var = VARIANT()
-    fn = _method(el, 10, HRESULT, ctypes.c_int, ctypes.POINTER(VARIANT))
+    # 10 = GetCurrentPropertyValue, 12 = GetCachedPropertyValue
+    fn = _method(el, 12 if cached else 10, HRESULT, ctypes.c_int, ctypes.POINTER(VARIANT))
     hr = fn(el, int(pid), ctypes.byref(var))
     if hr != 0:
         return None
     return _variant_value(var)
 
 
-def _pattern(el: Any, pid: int) -> Optional[int]:
+def _pattern(el: Any, pid: int, cached: bool = False) -> Optional[int]:
     out = ctypes.c_void_p()
-    fn = _method(el, 16, HRESULT, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))
+    # 16 = GetCurrentPattern, 17 = GetCachedPattern
+    fn = _method(el, 17 if cached else 16, HRESULT, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))
     hr = fn(el, int(pid), ctypes.byref(out))
     if hr != 0 or not out.value:
         return None
     return int(out.value)
+
+
+# IUIAutomationCacheRequest: 20 = CreateCacheRequest, 3 = AddProperty, 4 = AddPattern.
+# One BuildCache walk lets the cached properties/patterns be read locally
+# (microseconds) instead of one cross-process COM call per property.
+_CACHE_PROPERTIES = (
+    PROP_CONTROL_TYPE, PROP_NAME, PROP_AUTOMATION_ID, PROP_CLASS_NAME,
+    PROP_IS_ENABLED, PROP_IS_OFFSCREEN, PROP_IS_KEYBOARD_FOCUSABLE,
+    PROP_IS_PASSWORD, PROP_RECT,
+)
+
+
+def _cache_request(uia: Any) -> int:
+    out = ctypes.c_void_p()
+    fn = _method(uia, 20, HRESULT, ctypes.POINTER(ctypes.c_void_p))
+    if fn(uia, ctypes.byref(out)) != 0 or not out.value:
+        return 0
+    req = int(out.value)
+    add_property = _method(req, 3, HRESULT, ctypes.c_int)
+    add_pattern = _method(req, 4, HRESULT, ctypes.c_int)
+    ok = True
+    for pid in _CACHE_PROPERTIES:
+        if add_property(req, int(pid)) != 0:
+            ok = False
+    for pid, _name in PATTERN_PROBES:
+        if add_pattern(req, int(pid)) != 0:
+            ok = False
+    if not ok:
+        _release(req)
+        return 0
+    return req
 
 
 def _children(walker: Any, el: Any) -> List[int]:
@@ -254,6 +288,39 @@ def _children(walker: Any, el: Any) -> List[int]:
             break
         current = nxt
     return out
+
+
+def _children_cached(walker: Any, el: Any, cache: int) -> List[int]:
+    """Children whose properties/patterns are filled into ``cache`` in one go."""
+    out: List[int] = []
+    first = ctypes.c_void_p()
+    # 10 = GetFirstChildElementBuildCache, 12 = GetNextSiblingElementBuildCache
+    fn = _method(walker, 10, HRESULT, ctypes.c_void_p, ctypes.c_void_p,
+                 ctypes.POINTER(ctypes.c_void_p))
+    if fn(walker, el, ctypes.c_void_p(int(cache)), ctypes.byref(first)) != 0 or not first.value:
+        return out
+    current = first
+    fn_next = _method(walker, 12, HRESULT, ctypes.c_void_p, ctypes.c_void_p,
+                      ctypes.POINTER(ctypes.c_void_p))
+    while current.value:
+        out.append(int(current.value))
+        nxt = ctypes.c_void_p()
+        if fn_next(walker, current, ctypes.c_void_p(int(cache)), ctypes.byref(nxt)) != 0 or not nxt.value:
+            break
+        current = nxt
+    return out
+
+
+def _root_cached(uia: Any, hwnd: int, cache: int) -> int:
+    out = ctypes.c_void_p()
+    # 10 = ElementFromHandleBuildCache
+    fn = _method(uia, 10, HRESULT, ctypes.c_void_p, ctypes.c_void_p,
+                 ctypes.POINTER(ctypes.c_void_p))
+    hr = fn(uia, ctypes.c_void_p(int(hwnd)), ctypes.c_void_p(int(cache)), ctypes.byref(out))
+    if hr != 0 or not out.value:
+        raise DennError(ErrorCode.NOT_FOUND,
+                        "UIA ElementFromHandleBuildCache failed (hr=%#x)" % (hr & 0xFFFFFFFF))
+    return int(out.value)
 
 
 def _walker(uia: Any) -> Tuple[int, str]:
@@ -412,18 +479,23 @@ def _dedupe(items: List[str]) -> Tuple[str, ...]:
     return tuple(out)
 
 
-def _inspect(el: int, path: Tuple[int, ...], depth: int) -> Dict[str, Any]:
+def _inspect(el: int, path: Tuple[int, ...], depth: int, cached: bool = False) -> Dict[str, Any]:
     """Read one element into a plain row; releases every COM pointer it takes."""
-    control_type = _int_control_type(el)
-    role = ROLE_BY_CONTROL_TYPE.get(control_type, "custom")
-    name = str(_prop(el, PROP_NAME) or "")
-    automation_id = str(_prop(el, PROP_AUTOMATION_ID) or "")
-    class_name = str(_prop(el, PROP_CLASS_NAME) or "")
-    enabled = _prop(el, PROP_IS_ENABLED)
-    offscreen = _prop(el, PROP_IS_OFFSCREEN)
-    focusable = _prop(el, PROP_IS_KEYBOARD_FOCUSABLE)
-    password = bool(_prop(el, PROP_IS_PASSWORD))
-    bounds = _rect_of(el)
+    control_type = _int_control_type(el) if not cached else _prop(el, PROP_CONTROL_TYPE, True)
+    role = ROLE_BY_CONTROL_TYPE.get(int(control_type or 0), "custom")
+    name = str(_prop(el, PROP_NAME, cached) or "")
+    automation_id = str(_prop(el, PROP_AUTOMATION_ID, cached) or "")
+    class_name = str(_prop(el, PROP_CLASS_NAME, cached) or "")
+    enabled = _prop(el, PROP_IS_ENABLED, cached)
+    offscreen = _prop(el, PROP_IS_OFFSCREEN, cached)
+    focusable = _prop(el, PROP_IS_KEYBOARD_FOCUSABLE, cached)
+    password = bool(_prop(el, PROP_IS_PASSWORD, cached))
+    raw_rect = _prop(el, PROP_RECT, cached)
+    bounds: Optional[Tuple[int, int, int, int]] = None
+    if isinstance(raw_rect, list) and len(raw_rect) == 4:
+        left, top, width, height = [int(round(v)) for v in raw_rect]
+        if width > 0 and height > 0:
+            bounds = (left, top, width, height)
 
     states: List[str] = []
     actions: List[str] = []
@@ -440,7 +512,7 @@ def _inspect(el: int, path: Tuple[int, ...], depth: int) -> Dict[str, Any]:
         states.append("password")
 
     for pid, pname in PATTERN_PROBES:
-        ptr = _pattern(el, pid)
+        ptr = _pattern(el, pid, cached)
         if not ptr:
             continue
         patterns.append(pname)
@@ -504,24 +576,29 @@ def _inspect(el: int, path: Tuple[int, ...], depth: int) -> Dict[str, Any]:
     }
 
 
-def _walk_raw(walker: int, root: int, max_depth: int, raw_cap: int) -> Tuple[List[Dict[str, Any]], bool]:
+def _walk_raw(walker: int, root: int, max_depth: int, raw_cap: int,
+              cache: int = 0) -> Tuple[List[Dict[str, Any]], bool]:
     rows: List[Dict[str, Any]] = []
     truncated = False
+    cached = bool(cache)
+
+    def kids_of(el: int) -> List[int]:
+        return _children_cached(walker, el, cache) if cached else _children(walker, el)
 
     def visit(el: int, path: Tuple[int, ...], depth: int) -> None:
         nonlocal truncated
         if len(rows) >= raw_cap:
             truncated = True
             return
-        rows.append(_inspect(el, path, depth))
+        rows.append(_inspect(el, path, depth, cached=cached))
         if depth >= max_depth:
-            kids_probe = _children(walker, el)
+            kids_probe = kids_of(el)
             if kids_probe:
                 truncated = True
                 for kid in kids_probe:
                     _release(kid)
             return
-        kids = _children(walker, el)
+        kids = kids_of(el)
         for index, child in enumerate(kids):
             try:
                 visit(child, path + (index,), depth + 1)
@@ -613,13 +690,25 @@ def _snapshot_node_rows(hwnd: int, interactive_only: bool, skeleton: bool,
                         ) -> Tuple[List[Dict[str, Any]], bool, str, int]:
     uia = worker().uia()
     walker, view = _walker(uia)
+    cache = 0
     try:
-        root = _root(uia, hwnd)
+        cache = _cache_request(uia)
+        if cache:
+            try:
+                root = _root_cached(uia, hwnd, cache)
+            except DennError:
+                _release(cache)
+                cache = 0
+                root = _root(uia, hwnd)
+        else:
+            root = _root(uia, hwnd)
         try:
-            rows, walk_truncated = _walk_raw(walker, root, max_depth, raw_cap)
+            rows, walk_truncated = _walk_raw(walker, root, max_depth, raw_cap, cache=cache)
         finally:
             _release(root)
     finally:
+        if cache:
+            _release(cache)
         _release(walker)
     projected, node_truncated = _project(
         rows, interactive_only=interactive_only, skeleton=skeleton, max_nodes=max_nodes)
@@ -858,10 +947,17 @@ def _act_worker(hwnd: int, action: Action, target: Optional[Node], snapshot: Sna
             y = int(action.args.get("y"))
         except (TypeError, ValueError):
             raise DennError(ErrorCode.INVALID_ARGS, "pointer_click requires integer x and y")
-        if not _win32.real_click(x, y):
+        # Real-cursor mode only: semantic actions never move the mouse. The
+        # cursor travels with an ease-out trajectory unless instant=true.
+        try:
+            duration = max(0.0, min(float(action.args.get("duration_ms", 120)), 2000.0)) / 1000.0
+        except (TypeError, ValueError):
+            duration = 0.12
+        ease = action.args.get("instant") is not True
+        if not _win32.real_click(x, y, duration=duration, ease=ease):
             raise DennError(ErrorCode.INTERNAL, "SetCursorPos failed")
-        time.sleep(0.1)
-        return ("pointer clicked at %d,%d" % (x, y),)
+        time.sleep(0.02)
+        return ("pointer clicked at %d,%d%s" % (x, y, " (eased path)" if ease and duration > 0 else ""),)
 
     if kind in (ActionKind.PRESS, ActionKind.KEY):
         keys: Any = action.args.get("keys")
@@ -877,7 +973,7 @@ def _act_worker(hwnd: int, action: Action, target: Optional[Node], snapshot: Sna
             _win32.send_keys(keys)
         except ValueError as error:
             raise DennError(ErrorCode.INVALID_ARGS, str(error))
-        time.sleep(0.1)
+        time.sleep(0.03)
         return ("sent keys %s" % (keys if isinstance(keys, str) else "+".join(str(k) for k in keys)),)
 
     if target is None:
@@ -901,7 +997,9 @@ def _act_worker(hwnd: int, action: Action, target: Optional[Node], snapshot: Sna
             _release(el)
     finally:
         _release(root)
-    time.sleep(0.12)  # let the UI settle before Session refreshes the snapshot
+    # No fixed settle sleep here: Session snapshots immediately and retries
+    # once after settle_retry when the first diff is empty.
+    time.sleep(0.02)
     return effects
 
 
@@ -989,12 +1087,14 @@ class UiaBackend(Backend):
     def __init__(self, *, max_depth: int = 10, raw_cap: int = 600) -> None:
         self.max_depth = max(1, int(max_depth))
         self.raw_cap = max(50, int(raw_cap))
+        self._win_cache: Dict[str, WindowInfo] = {}
 
     # -- observation ----------------------------------------------------
     def list_windows(self) -> List[WindowInfo]:
         out: List[WindowInfo] = []
+        cache: Dict[str, WindowInfo] = {}
         for row in _win32.list_windows(exclude_pids={os_pid()}):
-            out.append(WindowInfo(
+            info = WindowInfo(
                 window_id=_win32.format_window_id(row["hwnd"]),
                 app=row["app"],
                 title=row["title"],
@@ -1002,10 +1102,29 @@ class UiaBackend(Backend):
                 surface=Surface.UIA,
                 bounds=row["bounds"],
                 extra={"class_name": row["class_name"], "kind": "win32"},
-            ))
+            )
+            out.append(info)
+            cache[info.window_id] = info
+        self._win_cache = cache
         return out
 
     def _select_window(self, window_id: Optional[str], app: Optional[str]) -> WindowInfo:
+        if window_id:
+            key = str(window_id).strip().lower()
+            cached = self._win_cache.get(key)
+            if cached is not None:
+                try:
+                    hwnd = _win32.parse_window_id(key)
+                except ValueError:
+                    hwnd = 0
+                if hwnd and _win32.is_window(hwnd):
+                    # Refresh only the cheap dynamic fields; skip the EnumWindows sweep.
+                    title = _win32.window_title(hwnd)
+                    bounds = _win32.window_rect(hwnd)
+                    if title != cached.title or bounds != cached.bounds:
+                        cached = replace(cached, title=title, bounds=bounds)
+                        self._win_cache[key] = cached
+                    return cached
         windows = self.list_windows()
         if window_id:
             for win in windows:

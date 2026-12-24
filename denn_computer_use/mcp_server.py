@@ -1,10 +1,11 @@
 """Stdio MCP server for denn-computer-use (JSON-RPC 2.0, line-delimited).
 
 Tools (deliberately few, ref-first):
-  - status        read-only state + current snapshot id
-  - list_windows  read-only top-level window list
-  - snapshot      read-only control tree of one window -> refs e1..eN
-  - act           perform one action on a ref from the CURRENT snapshot
+  - status          read-only state + capabilities + session/snapshot ids
+  - list_windows    read-only top-level window list
+  - snapshot        read-only control tree of one window -> refs e1..eN
+  - act             perform one action on a ref from the CURRENT snapshot
+  - session_resume  rebind a saved session's window after reconnect -> fresh snapshot
 
 Compatible with Universal AI Console's ``core.mcp_client`` (MCP 2024-11-05,
 one JSON message per line, UTF-8). Nothing except JSON-RPC goes to stdout;
@@ -35,7 +36,15 @@ _TOOL_ACT_DESC = (
     "Returns effects + refreshed snapshot id + diff; refs expire after the next act. "
     "Kinds: click (semantic invoke/toggle/select), set_value (text), type (text, append), "
     "focus, toggle, check, uncheck, select, expand, collapse, scroll (direction up/down/left/right, amount), "
-    "wait (ms), press (keys, e.g. ['ctrl','s']), key (key, e.g. 'enter'), pointer_click (x, y)."
+    "wait (ms), press (keys, e.g. ['ctrl','s']), key (key, e.g. 'enter'), pointer_click (x, y; "
+    "real cursor with eased path, pass instant=true to jump). "
+    "Semantic actions never move the mouse or steal focus unless UIA requires keyboard input."
+)
+
+_TOOL_RESUME_DESC = (
+    "Resume a previously saved session after a reconnect: rebinds the saved window "
+    "(by window_id, falling back to app/title if it was recreated) and returns a fresh "
+    "snapshot with new refs. With no session_id, resumes the most recently updated session. Read-only."
 )
 
 TOOLS: List[Dict[str, Any]] = [
@@ -100,11 +109,26 @@ TOOLS: List[Dict[str, Any]] = [
                 "y": {"type": "integer", "description": "Screen y for pointer_click."},
                 "ms": {"type": "integer", "description": "Milliseconds for wait."},
                 "refresh": {"type": "boolean", "description": "Refresh snapshot after act (default true)."},
+                "instant": {"type": "boolean", "description": "pointer_click only: jump the cursor directly (no eased path)."},
+                "duration_ms": {"type": "integer", "description": "pointer_click only: eased cursor travel time in ms (default 120)."},
             },
             "required": ["kind"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False},
+    },
+    {
+        "name": "session_resume",
+        "description": _TOOL_RESUME_DESC,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "Session id from a previous status (omit for the most recent)."},
+                "max_nodes": {"type": "integer", "description": "Node cap for the fresh snapshot (default: the saved session's value)."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True},
     },
 ]
 
@@ -214,7 +238,10 @@ class McpServer:
                 return self._snapshot(arguments), False
             if name == "act":
                 return self._act(arguments)
-            return ("error: unknown tool %r (available: status, list_windows, snapshot, act)" % name, True)
+            if name == "session_resume":
+                return self._session_resume(arguments), False
+            return ("error: unknown tool %r (available: status, list_windows, snapshot, act, "
+                    "session_resume)" % name, True)
         except DennError as exc:
             return format_error(exc), True
         except Exception as exc:  # noqa: BLE001 - never crash the server loop
@@ -225,6 +252,7 @@ class McpServer:
             "denn-computer-use %s" % __version__,
             "backend: %s" % self.backend_name,
             "hud: %s" % ("on" if self.hud_enabled else "off"),
+            "session: %s" % self.session.session_id,
         ]
         snap = self.session.current
         if snap is None:
@@ -233,7 +261,21 @@ class McpServer:
             lines.append("snapshot: %s  window=%s  app=%s  title=%s  nodes=%d  complete=%s"
                          % (snap.snapshot_id, snap.window_id, snap.app, _q(snap.title),
                             len(snap.nodes), snap.complete))
-        lines.append("tools: status, list_windows, snapshot, act")
+        # Machine-readable capability declaration (mirrored in the SKILL guide).
+        if self.backend_name == "uia":
+            lines.append(
+                "capabilities: surfaces=uia; selectors=window_id,app; actions=click,set_value,type,"
+                "focus,toggle,check,uncheck,select,expand,collapse,scroll,wait,press,key,pointer_click; "
+                "patterns=invoke,selectionitem,toggle,expandcollapse,value,scroll,scrollitem,text; "
+                "no_vision=true; no_cdp=true; mouse_free=true (except pointer_click)")
+        elif self.backend_name == "fake":
+            lines.append(
+                "capabilities: surfaces=fake; selectors=window_id,app; actions=click,set_value,type,"
+                "focus,toggle,check,uncheck,select,expand,collapse,scroll,wait,press,key; "
+                "no_vision=true; no_cdp=true; demo_only=true")
+        else:
+            lines.append("capabilities: backend=%s; actions=depend-on-backend" % self.backend_name)
+        lines.append("tools: status, list_windows, snapshot, act, session_resume")
         return "\n".join(lines)
 
     def _list_windows(self, arguments: Dict[str, Any]) -> str:
@@ -267,6 +309,9 @@ class McpServer:
             skeleton=bool(arguments.get("skeleton")),
             max_nodes=max_nodes,
         )
+        return "\n".join(self._format_snapshot(snap))
+
+    def _format_snapshot(self, snap: Any) -> List[str]:
         lines = [
             "snapshot %s  surface=%s  window=%s  app=%s  title=%s  nodes=%d  complete=%s"
             % (snap.snapshot_id, snap.surface.value, snap.window_id, snap.app, _q(snap.title),
@@ -278,7 +323,23 @@ class McpServer:
         if not snap.complete:
             lines.append("note: tree was truncated at %d nodes; raise max_nodes or pass "
                          "interactive_only=true." % len(snap.nodes))
-        return "\n".join(lines)
+        return lines
+
+    def _session_resume(self, arguments: Dict[str, Any]) -> str:
+        session_id = arguments.get("session_id") or None
+        max_nodes = arguments.get("max_nodes")
+        if max_nodes is not None:
+            try:
+                max_nodes = max(5, min(600, int(max_nodes)))
+            except (TypeError, ValueError):
+                raise DennError(ErrorCode.INVALID_ARGS, "max_nodes must be an integer")
+        record, snap = self.session.resume(session_id, max_nodes=max_nodes)
+        header = (
+            "resumed session %s  previous_snapshot=%s  previous_window=%s  last_action=%s"
+            % (record.get("session_id"), record.get("snapshot_id") or "-",
+               record.get("window_id") or "-", record.get("last_action") or "-")
+        )
+        return "\n".join([header] + self._format_snapshot(snap))
 
     def _act(self, arguments: Dict[str, Any]) -> Tuple[str, bool]:
         payload = dict(arguments or {})

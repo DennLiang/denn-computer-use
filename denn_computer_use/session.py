@@ -1,6 +1,7 @@
 """Session: the observe -> act -> verify loop, ref-scoped to the latest snapshot."""
 from __future__ import annotations
 
+import os
 import time
 import unicodedata
 import uuid
@@ -8,15 +9,29 @@ from collections import OrderedDict
 from dataclasses import replace
 from typing import Any, Dict, List, Mapping, Optional, Union
 
+from . import session_store
 from .backends.base import Backend
 from .errors import DennError, ErrorCode
 from .hud import Hud, HudEvent
 from .ladder import surface_mode_label
-from .models import Action, ActResult, Node, Snapshot, SnapshotDiff, WindowInfo, parse_ref
+from .models import Action, ActionKind, ActResult, Node, Snapshot, SnapshotDiff, WindowInfo, parse_ref
+
+# Actions that can change the UI; if the immediate post-act snapshot shows no
+# diff we wait a little and look once more so slow providers are not missed.
+_SETTLE_RETRY_KINDS = frozenset((
+    ActionKind.CLICK, ActionKind.CHECK, ActionKind.UNCHECK, ActionKind.SELECT,
+    ActionKind.EXPAND, ActionKind.COLLAPSE, ActionKind.TOGGLE,
+    ActionKind.SET_VALUE, ActionKind.TYPE, ActionKind.PRESS, ActionKind.KEY,
+    ActionKind.SCROLL, ActionKind.POINTER_CLICK,
+))
 
 
 def new_snapshot_id() -> str:
     return "s" + uuid.uuid4().hex[:8]
+
+
+def new_session_id() -> str:
+    return "c" + uuid.uuid4().hex[:8]
 
 
 def describe_action(action: Action) -> str:
@@ -66,12 +81,21 @@ def _brief_diff(diff: SnapshotDiff) -> str:
 
 
 class Session:
-    def __init__(self, backend: Backend, *, history: int = 8, hud: Optional[Hud] = None) -> None:
+    def __init__(self, backend: Backend, *, history: int = 8, hud: Optional[Hud] = None,
+                 session_id: Optional[str] = None, persist: bool = True,
+                 settle: float = 0.08, retry_delay: float = 0.0) -> None:
         self.backend = backend
         self.history = max(1, int(history))
         self.hud = hud
+        self.session_id = session_id or new_session_id()
+        if os.environ.get("DENN_PERSIST", "").strip().lower() in ("0", "false", "off", "no"):
+            persist = False
+        self._persist_enabled = bool(persist)
+        self.settle = max(0.0, float(settle))
+        self.retry_delay = max(0.0, float(retry_delay))
         self._snapshots: "OrderedDict[str, Snapshot]" = OrderedDict()
         self._last_request: Optional[Dict[str, Any]] = None
+        self._last_action: Optional[str] = None
         self.current: Optional[Snapshot] = None
 
     # -- HUD ------------------------------------------------------------
@@ -119,7 +143,84 @@ class Session:
                 mode=surface_mode_label(snap.surface),
                 text=_short("观察 %s · %d 个节点" % (snap.snapshot_id, len(snap.nodes))),
             ))
+        self._persist()
         return snap
+
+    def _persist(self) -> None:
+        """Remember where this session is looking so a new connection can resume."""
+        if not self._persist_enabled:
+            return
+        snap = self.current
+        try:
+            session_store.save({
+                "session_id": self.session_id,
+                "updated_at": time.time(),
+                "backend": getattr(self.backend, "name", ""),
+                "window_id": snap.window_id if snap is not None else None,
+                "app": snap.app if snap is not None else "",
+                "title": snap.title if snap is not None else "",
+                "pid": snap.pid if snap is not None else None,
+                "snapshot_id": snap.snapshot_id if snap is not None else None,
+                "last_action": self._last_action,
+                "request": dict(self._last_request or {}),
+            })
+        except Exception:  # noqa: BLE001 - persistence must never break control
+            pass
+
+    def resume(self, session_id: Optional[str] = None, *, max_nodes: Optional[int] = None):
+        """Rebind to a saved session's window and take a fresh snapshot.
+
+        Returns ``(previous_record, fresh_snapshot)``. Falls back from the saved
+        window_id to matching by app/title if the window was recreated.
+        """
+        record = session_store.load(session_id)
+        if not record:
+            raise DennError(
+                ErrorCode.NOT_FOUND,
+                "no saved session%s" % ((" %r" % session_id) if session_id else ""),
+                details={"session_id": session_id},
+            )
+        saved_backend = str(record.get("backend") or "")
+        current_backend = str(getattr(self.backend, "name", "") or "")
+        if saved_backend and current_backend and saved_backend != current_backend:
+            raise DennError(
+                ErrorCode.NOT_SUPPORTED,
+                "saved session %s belongs to backend %r, current backend is %r"
+                % (record.get("session_id"), saved_backend, current_backend),
+            )
+        request = record.get("request") if isinstance(record.get("request"), dict) else {}
+        windows = self.list_windows()
+        target = None
+        saved_window = record.get("window_id")
+        if saved_window:
+            target = next((w for w in windows if w.window_id == saved_window), None)
+        if target is None:
+            app = str(record.get("app") or "").lower()
+            title = str(record.get("title") or "").lower()
+            matches = [w for w in windows
+                       if (app and app in (w.app or "").lower())
+                       or (title and title in (w.title or "").lower())]
+            if len(matches) == 1:
+                target = matches[0]
+        if target is None:
+            raise DennError(
+                ErrorCode.NOT_FOUND,
+                "window of session %s no longer exists (window_id=%s, app=%s)"
+                % (record.get("session_id"), saved_window, record.get("app")),
+                details={"window_id": saved_window},
+            )
+        self.session_id = str(record.get("session_id"))
+        try:
+            limit = int(max_nodes) if max_nodes else int(request.get("max_nodes") or 200)
+        except (TypeError, ValueError):
+            limit = 200
+        snap = self.snapshot(
+            window_id=target.window_id,
+            interactive_only=bool(request.get("interactive_only")),
+            skeleton=bool(request.get("skeleton")),
+            max_nodes=limit,
+        )
+        return record, snap
 
     def _remember(self, snap: Snapshot) -> None:
         self._snapshots[snap.snapshot_id] = snap
@@ -180,8 +281,20 @@ class Session:
         after: Optional[Snapshot] = None
         diff: Optional[SnapshotDiff] = None
         if refresh and self._last_request is not None:
+            if act.kind in _SETTLE_RETRY_KINDS and self.settle > 0:
+                # One short settle so a single post-act snapshot sees the new UI.
+                time.sleep(self.settle)
             after = self.snapshot(**self._last_request, _hud_mode=False)
             diff = before.diff(after)
+            if (diff.is_empty and self.retry_delay > 0
+                    and act.kind in _SETTLE_RETRY_KINDS):
+                # Opt-in (retry_delay > 0) for slow providers that paint later;
+                # off by default so no-op actions don't pay for a second snapshot.
+                time.sleep(self.retry_delay)
+                after = self.snapshot(**self._last_request, _hud_mode=False)
+                diff = before.diff(after)
+        self._last_action = describe_action(act)
+        self._persist()
         if diff is not None:
             text = "✓ %s · %s" % (describe_action(act), _brief_diff(diff))
         else:

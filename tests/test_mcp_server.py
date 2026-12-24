@@ -1,5 +1,8 @@
 import io
 import json
+import os
+import shutil
+import tempfile
 import unittest
 
 from denn_computer_use.backends.fake import FakeBackend
@@ -10,9 +13,19 @@ from denn_computer_use.session import Session
 
 class McpServerTests(unittest.TestCase):
     def setUp(self):
+        self._state_dir = tempfile.mkdtemp(prefix="denn-state-")
+        self._old_state = os.environ.get("DENN_STATE_DIR")
+        os.environ["DENN_STATE_DIR"] = self._state_dir
         self.hud = RecordingHud()
         self.session = Session(FakeBackend(), hud=self.hud)
         self.server = McpServer(self.session, backend_name="fake", hud_enabled=True)
+
+    def tearDown(self):
+        if self._old_state is None:
+            os.environ.pop("DENN_STATE_DIR", None)
+        else:
+            os.environ["DENN_STATE_DIR"] = self._old_state
+        shutil.rmtree(self._state_dir, ignore_errors=True)
 
     def _rpc(self, method, params=None, request_id=1):
         message = {"jsonrpc": "2.0", "method": method}
@@ -38,17 +51,52 @@ class McpServerTests(unittest.TestCase):
     def test_tools_list(self):
         reply = self._rpc("tools/list")
         tools = {tool["name"]: tool for tool in reply["result"]["tools"]}
-        self.assertEqual(set(tools), {"status", "list_windows", "snapshot", "act"})
+        self.assertEqual(set(tools), {"status", "list_windows", "snapshot", "act", "session_resume"})
         self.assertTrue(tools["snapshot"]["annotations"]["readOnlyHint"])
         self.assertTrue(tools["list_windows"]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools["session_resume"]["annotations"]["readOnlyHint"])
         self.assertFalse(tools["act"]["annotations"]["readOnlyHint"])
         self.assertIn("kind", tools["act"]["inputSchema"]["properties"])
+        self.assertIn("session_id", tools["session_resume"]["inputSchema"]["properties"])
 
     def test_status_before_snapshot(self):
         text, is_error = self._call("status")
         self.assertFalse(is_error)
         self.assertIn("backend: fake", text)
+        self.assertIn("session: %s" % self.session.session_id, text)
+        self.assertIn("capabilities:", text)
         self.assertIn("snapshot: none", text)
+
+    def test_session_resume_after_reconnect(self):
+        self._call("snapshot", {"app": "Demo Notes"})
+        self._call("act", {"kind": "set_value", "ref": "e2", "text": "draft note"})
+        old_session_id = self.session.session_id
+        old_snapshot_id = self.session.current.snapshot_id
+
+        # Simulate a brand-new MCP connection (new process => new Session/FakeBackend)
+        fresh = Session(FakeBackend(), hud=RecordingHud())
+        server = McpServer(fresh, backend_name="fake", hud_enabled=False)
+        reply = server.handle({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "session_resume", "arguments": {}},
+        })
+        text = reply["result"]["content"][0]["text"]
+        self.assertFalse(reply["result"]["isError"], text)
+        self.assertIn("resumed session %s" % old_session_id, text)
+        self.assertIn("previous_snapshot=%s" % old_snapshot_id, text)
+        self.assertIn("surface=fake", text)
+        self.assertIn("Demo Notes", text)
+        self.assertIn('[e1] window', text)
+        self.assertEqual(fresh.session_id, old_session_id)
+        self.assertEqual(fresh.current.window_id, "demo-notes")
+
+        # unknown session id -> NOT_FOUND with hint
+        reply = server.handle({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {"name": "session_resume", "arguments": {"session_id": "c_missing"}},
+        })
+        self.assertTrue(reply["result"]["isError"])
+        self.assertIn("NOT_FOUND", reply["result"]["content"][0]["text"])
 
     def test_list_windows_and_filter(self):
         text, is_error = self._call("list_windows")

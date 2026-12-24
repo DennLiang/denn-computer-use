@@ -21,11 +21,20 @@
 
 ## 状态
 
-**M0（当前）**：仓库骨架 + 数据模型（Snapshot / Node / ref / Action / ActResult / diff）+
-Session + Fake 后端 + HUD（Tk 半透明右上角小窗）+ CLI demo + 单测（纯标准库，零依赖）。
+**M1（当前，已接入 UAC 默认 MCP）**：Windows UI Automation 后端（UIA 缓存遍历）+
+Win32 输入助手 + 会话持久化 `session_resume` + 右上角 HUD + stdio MCP（5 工具：`status` /
+`list_windows` / `snapshot` / `act` / `session_resume`）+ CLI + 单测 52 条（纯标准库，零依赖）。
 
-**M1（下一步）**：Windows UI Automation 后端（参考 vdesk `vdesk_uia2.py` 与
-vercel-labs/agent-desktop）——真实 `snapshot` / `click` / `set_value` / `type`，带 stale 复检。
+- **性能**：`IUIAutomationCacheRequest` 批量缓存遍历（单次跨进程往返取回属性与 pattern），
+  动作后 80ms settle + 单次快照。实测 sandbox snapshot 935→197ms、act 1012→484ms；
+  计算器 snapshot 233ms、act 470ms（详见 `docs/design.md`「缓存遍历」）。
+- **指针轨迹**：只有显式 `pointer_click` 才移动系统光标，默认 120ms ease-out 轨迹
+  （`instant=true` 跳过）；`click` / `set_value` 等语义动作一律不碰鼠标。
+- **会话恢复**：`snapshot`/`act` 后自动持久化到 `%DENN_STATE_DIR%`（默认 `~/.denn-computer-use/sessions`，
+  最多 20 条）；`session_resume` 按 `window_id`（兜底 app/title）重绑窗口并返回新快照。
+
+**给 AI 的指导**：仓库根 `SKILL.md`（同一份安装在 `universal_ai_console/skills/denn-computer-use/SKILL.md`）——
+vdesk vs computer-use 路由决策、多对话并行约定、能力声明与降级阶梯、标准操作循环。
 
 ## 快速开始
 
@@ -57,13 +66,20 @@ denn_computer_use/
   __init__.py / __main__.py
   errors.py          统一错误码（DennError）
   models.py          Node / Snapshot / Ref / Action / ActResult / SnapshotDiff
-  session.py         Session：snapshot / act(refresh+diff) / ref 校验 / HUD 事件
+  session.py         Session：snapshot / act(refresh+diff) / ref 校验 / HUD 事件 / resume
+  session_store.py   会话 JSON 持久化（原子写、最多 20 条）
+  mcp_server.py      stdio MCP（status / list_windows / snapshot / act / session_resume）
   ladder.py          快慢阶梯 Tier 与路由策略（surface → HUD 模式标签）
   hud.py             半透明右上角 HUD：Tk 线程 + 点击穿透 + NullHud/RecordingHud
   cli.py             denn-cu CLI（demo / snapshot / backends / hud-preview）
   backends/
     base.py          Backend 抽象接口
     fake.py          内存演示后端（Demo Notes）
+    uia.py           Windows UI Automation 后端（缓存遍历 + 语义动作 + 窗口消息兜底）
+    _win32.py        Win32 助手：真实点击 / 缓动指针 / 键盘输入
+tools/
+  uia_sandbox.py     组件靶场（多类 Win32/Tk 控件，供 e2e 操纵验证）
+  uac_mcp_e2e.py     UAC MCP 端到端脚本（5 工具全链路 + session_resume）
 tests/               纯 unittest
 docs/
   design.md          设计：对象模型、协议、错误码、阶梯、后端要点、里程碑
@@ -74,6 +90,7 @@ docs/
 
 - [docs/design.md](docs/design.md)
 - [docs/references.md](docs/references.md)
+- [SKILL.md](SKILL.md) —— 给 AI 的使用指导（工具选择、并行约定、能力声明、操作循环）
 
 ## 和 vdesk / universal_ai_console 的关系
 

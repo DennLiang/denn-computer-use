@@ -73,6 +73,8 @@ user32.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
 user32.PostMessageW.restype = w.BOOL
 user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
 user32.SetCursorPos.restype = w.BOOL
+user32.GetCursorPos.argtypes = [ctypes.POINTER(w.POINT)]
+user32.GetCursorPos.restype = w.BOOL
 user32.mouse_event.argtypes = [w.DWORD, w.DWORD, w.DWORD, w.DWORD, ctypes.c_void_p]
 
 kernel32.GetCurrentThreadId.restype = w.DWORD
@@ -410,10 +412,47 @@ def post_click(hwnd: int, screen_x: int, screen_y: int) -> Optional[Tuple[int, i
     return (int(local.x), int(local.y))
 
 
-def real_click(screen_x: int, screen_y: int) -> bool:
-    """Move the real cursor and click (headed fallback for pointer_click)."""
-    if not user32.SetCursorPos(int(screen_x), int(screen_y)):
-        return False
+def move_cursor_eased(screen_x: int, screen_y: int, duration: float = 0.12,
+                      steps: int = 8) -> bool:
+    """Glide the real cursor along an ease-out cubic path.
+
+    Only used by explicit pointer mode (``pointer_click``): semantic actions
+    (Invoke / Value / SelectionItem ...) never touch the cursor at all. A
+    single-frame jump looks robotic and can miss hover-sensitive targets;
+    ``steps`` intermediate positions over ``duration`` seconds behave like a
+    quick human flick.
+    """
+    point = w.POINT()
+    if not user32.GetCursorPos(ctypes.byref(point)):
+        return bool(user32.SetCursorPos(int(screen_x), int(screen_y)))
+    x0, y0 = int(point.x), int(point.y)
+    dx, dy = int(screen_x) - x0, int(screen_y) - y0
+    if dx == 0 and dy == 0:
+        return True
+    steps = max(1, int(steps))
+    if duration <= 0 or steps == 1:
+        return bool(user32.SetCursorPos(int(screen_x), int(screen_y)))
+    for index in range(1, steps + 1):
+        t = index / float(steps)
+        eased = 1.0 - (1.0 - t) ** 3
+        x = x0 + int(round(dx * eased))
+        y = y0 + int(round(dy * eased))
+        if not user32.SetCursorPos(x, y):
+            return False
+        if index < steps:
+            time.sleep(duration / steps)
+    return True
+
+
+def real_click(screen_x: int, screen_y: int, *, duration: float = 0.12,
+               ease: bool = True) -> bool:
+    """Move the real cursor (eased) and click (headed fallback for pointer_click)."""
+    if ease and duration > 0:
+        if not move_cursor_eased(screen_x, screen_y, duration):
+            return False
+    else:
+        if not user32.SetCursorPos(int(screen_x), int(screen_y)):
+            return False
     time.sleep(0.02)
     user32.mouse_event(0x0002, 0, 0, 0, None)  # MOUSEEVENTF_LEFTDOWN
     time.sleep(0.02)

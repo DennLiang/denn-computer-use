@@ -246,3 +246,23 @@ class Backend(ABC):
 - diff 默认是否比较 `bounds`（窗口移动会导致大量 changed）→ 考虑 layout 变化单列。
 - batch 语义（一条命令多条动作 + 调用内等待）M2 再定。
 - 统一 snapshot 里 native 与 web 的 ref 是否要前缀区分（`eN` vs `dN`）。
+## 13. M1 实现要点（UIA 缓存遍历 / 性能 / session_resume / 指针轨迹）
+
+- **UIA 缓存遍历**：`_cache_request` 建 `IUIAutomationCacheRequest`（AddProperty 9 项：
+  ControlType/Name/AutomationId/ClassName/IsEnabled/IsOffscreen/IsKeyboardFocusable/IsPassword/Rect；
+  AddPattern 8 个 pattern 探测）；`_root_cached`（`ElementFromHandleBuildCache`）+
+  `_children_cached`（walker `GetFirstChildElementBuildCache`/`GetNextSiblingElementBuildCache`）一次性取树，
+  `_prop`/`_pattern` 走 `GetCachedPropertyValue`/`GetCachedPattern`；失败回退 live 遍历，投影逐字节一致。
+  `UiaBackend._win_cache` 按 window_id 复用 WindowInfo（省 EnumWindows ~11ms）。
+- **延迟**：`Session.act` 动作后 `settle=0.08s` 再单次快照，`retry_delay=0.0` 默认关闭（保留可选重试）。
+  实测（同脚本 A/B）：sandbox snapshot 935→197ms、act 1012→484ms；计算器 snapshot 479→233ms、act 707→470ms。
+- **session_resume**：`session_store.py` 把 `session_id / window_id / app / title / snapshot_id / last_action / request`
+  存到 `%DENN_STATE_DIR%`（默认 `~/.denn-computer-use/sessions/<id>.json`，原子写，最多 20 条）；
+  `Session.resume()` 加载记录 → 校验 backend → 按 window_id（兜底 app/title 唯一匹配）在 `list_windows()`
+  找回窗口 → 沿用旧 session_id 并返回新快照。MCP 工具 `session_resume(session_id?, max_nodes?)`。
+- **指针轨迹**：`_win32.move_cursor_eased`（ease-out cubic，8 步）仅用于 `pointer_click`；
+  `instant=true` 跳过缓动，`duration_ms` 默认 120、上限 2000；语义动作不移动光标。
+- **capabilities**：`status` 输出 `session:` 与机器可读 `capabilities:`（actions/patterns/no_vision/no_cdp/
+  mouse_free=true (except pointer_click)）。
+- **给 AI 的指导**：仓库根 `SKILL.md`（router：程序化 > 浏览器/CDP > denn 控件树 > vdesk 隔离 > 拒绝；
+  单对话主桌面、多对话并行走 vdesk）。
