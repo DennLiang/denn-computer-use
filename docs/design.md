@@ -374,9 +374,9 @@ class Backend(ABC):
   - 开关：`DENN_CONSENT=0` 关闭弹窗（自动允许，e2e 用）；默认 `uia` 后端开 / `fake` 后端关；
     `DENN_CONSENT=1` 强制开。`DENN_CONSENT_COUNTDOWN` 默认 10s（0 = 不问直接允许）。
   - `_win32.last_input_tick()` / `_win32.tick_now()`：`GetLastInputInfo` + `GetTickCount`（32 位回绕安全）。
-- **HUD**：`Hud.set_paused(on, text)`；暂停时面板常驻（不自动隐藏）、状态标签「● 已暂停」、
+- **HUD**：`Hud.set_paused(on, text)`；暂停时面板常驻（不自动隐藏）、状态标签「● 已暂停 · AI 未操作」、
   正文「⏸ 用户已暂停 AI 控制 · Ctrl+Alt+P 恢复」（其中键名替换为实际注册成功的键，如 `Ctrl+Alt+Shift+P`）；
-  暂停期间其它事件不覆盖状态标签、不触发隐藏；恢复后还原「● 就绪」并重新开始 linger。
+  暂停期间停止彩虹呼吸边框（表示 AI 当前并未驱动桌面），其它事件不覆盖状态标签、不触发隐藏；恢复后还原「● 就绪」并重新开始 linger。
   `status` 增加 `control:`、`consent:`、`hotkey:`（未启动监听时为 `not started`）三行。
 - **MCP**：新增工具 `pause` / `resume`（工具顺序：status, list_windows, snapshot, act, pause, resume,
   capture, session_resume）；`format_error` 给 4 个新码加 hint（`PAUSED_BY_USER`：停手等恢复、不要重试；

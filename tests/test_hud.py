@@ -153,16 +153,23 @@ class TkHudLifecycleTests(unittest.TestCase):
             hud.close()
 
     def test_pause_banner_stays_visible_until_resumed(self):
-        from denn_computer_use.hud import TkHud
+        from denn_computer_use.hud import TkHud, HudEvent
         hud = TkHud(linger_ms=300)
         try:
+            # First drive the HUD so the rainbow edge glow is active.
+            hud.emit(HudEvent(kind="mode", mode="控件树 UIA", text="观察 s1 · 3 个节点"))
+            self.assertTrue(self._wait(lambda: hud._glow_alpha > 0.15, 2.0))
             hud.set_paused(True, "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复")
-            self.assertTrue(self._wait(lambda: hud._visible, 1.5))
-            self.assertTrue(hud._paused)
-            time.sleep(0.9)  # > linger_ms: must stay visible while paused
+            self.assertTrue(self._wait(lambda: hud._visible and hud._paused, 1.5))
+            # Paused means AI is waiting/idle: the rainbow driving border
+            # must fade away even though the amber pause panel stays visible.
+            self.assertTrue(self._wait(lambda: hud._glow_alpha <= 0.02, 2.0))
+            time.sleep(0.9)  # > linger_ms: panel must stay visible while paused
             self.assertTrue(hud._visible)
             hud.set_paused(False)
+            self.assertTrue(self._wait(lambda: hud._glow_alpha > 0.15, 2.0))
             self.assertTrue(self._wait(lambda: not hud._visible, 2.5))
+            self.assertTrue(self._wait(lambda: hud._glow_alpha <= 0.02, 2.0))
             self.assertIsNone(hud._effect_error)
         finally:
             hud.close()

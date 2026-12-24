@@ -613,7 +613,8 @@ class TkHud(Hud):
         # The glow tick notices self._visible is False and fades itself out.
 
     def _set_paused(self, on: bool, text: str = "") -> None:
-        """Persistent pause banner: the panel stays visible until resumed."""
+        """Persistent pause banner: the panel stays visible until resumed,
+        but the rainbow driving glow is stopped (paused means AI is idle)."""
         self._paused = bool(on)
         if on:
             self._show()
@@ -621,7 +622,7 @@ class TkHud(Hud):
                 if self._hide_job is not None:
                     self._root.after_cancel(self._hide_job)
                 self._hide_job = None
-                self._status_label.configure(text="● 已暂停", fg="#fbbf24")
+                self._status_label.configure(text="● 已暂停 · AI 未操作", fg="#fbbf24")
                 self._now_label.configure(text=text or "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复")
             except Exception:
                 pass
@@ -634,6 +635,7 @@ class TkHud(Hud):
                 pass
             self._fit()
             if self._visible:
+                self._start_glow()
                 self._arm_hide(self._linger_ms)
 
     def _apply(self, event: HudEvent) -> None:
@@ -1251,7 +1253,7 @@ class TkHud(Hud):
                 pass
 
     def _start_glow(self) -> None:
-        if not self._glow_enabled:
+        if not self._glow_enabled or self._paused:
             return
         if self._glow_windows is None and not self._build_glow():
             return
@@ -1268,7 +1270,7 @@ class TkHud(Hud):
         try:
             if not self._glow_windows:
                 return
-            if not self._visible:
+            if not self._visible or self._paused:
                 self._glow_alpha = max(0.0, self._glow_alpha - 0.10)
                 if self._glow_alpha <= 0.01:
                     for win in self._glow_windows:
