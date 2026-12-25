@@ -5,4 +5,4 @@ executes semantic actions and reports diffs. No model lives here -- the
 planning loop stays in the calling agent (Console, Claude Code, Codex ...).
 """
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
