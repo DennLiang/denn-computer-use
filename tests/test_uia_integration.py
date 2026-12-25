@@ -30,7 +30,7 @@ class UiaSandboxIntegrationTests(unittest.TestCase):
         cls.window = None
         while time.time() < deadline:
             for win in cls.backend.list_windows():
-                if "组件靶场" in (win.title or ""):
+                if "Denn Sandbox" in (win.title or ""):
                     cls.window = win
                     break
             if cls.window is not None:
@@ -70,7 +70,7 @@ class UiaSandboxIntegrationTests(unittest.TestCase):
 
     def status_text(self):
         for node in self.session.current.nodes:
-            if node.role == "text" and node.name.startswith("状态："):
+            if node.role == "text" and node.name.startswith("Status: "):
                 return node.name
         return ""
 
@@ -81,9 +81,9 @@ class UiaSandboxIntegrationTests(unittest.TestCase):
         roles = {node.role for node in snap.nodes}
         for expected in ("window", "text", "edit", "button", "checkbox", "radiobutton", "combobox", "list", "listitem"):
             self.assertIn(expected, roles)
-        button = self.find("button", "保存")
+        button = self.find("button", "Save")
         self.assertIn("click", button.actions)
-        checkbox = self.find("checkbox", "启用通知")
+        checkbox = self.find("checkbox", "Enable notifications")
         self.assertIn("unchecked", checkbox.states)
         self.assertIn("toggle", checkbox.actions)
         self.assertIn("expand", self.find("combobox").actions)
@@ -94,54 +94,54 @@ class UiaSandboxIntegrationTests(unittest.TestCase):
         self.assertTrue(result.ok, result.error)
         self.assertEqual(self.find("edit").value, "hello UIA")
 
-        result = self.session.act({"kind": "click", "ref": self.find("button", "保存").ref})
+        result = self.session.act({"kind": "click", "ref": self.find("button", "Save").ref})
         self.assertTrue(result.ok, result.error)
-        self.assertEqual(self.status_text(), "状态：已保存 hello UIA")
+        self.assertEqual(self.status_text(), "Status: Saved hello UIA")
         labels = [n.name for n in self.session.current.nodes if n.role == "listitem"]
-        self.assertIn("已保存：hello UIA", labels)
+        self.assertIn("Saved: hello UIA", labels)
 
         # clean up for later tests
-        result = self.session.act({"kind": "click", "ref": self.find("button", "清空").ref})
+        result = self.session.act({"kind": "click", "ref": self.find("button", "Clear").ref})
         self.assertTrue(result.ok, result.error)
         self.assertEqual(self.find("edit").value, "")
-        self.assertEqual(self.status_text(), "状态：已清空")
+        self.assertEqual(self.status_text(), "Status: Cleared")
 
     def test_03_checkbox_radio_and_list_select(self):
-        result = self.session.act({"kind": "check", "ref": self.find("checkbox", "启用通知").ref})
+        result = self.session.act({"kind": "check", "ref": self.find("checkbox", "Enable notifications").ref})
         self.assertTrue(result.ok, result.error)
-        self.assertIn("checked", self.find("checkbox", "启用通知").states)
-        self.assertEqual(self.status_text(), "状态：通知已启用")
+        self.assertIn("checked", self.find("checkbox", "Enable notifications").states)
+        self.assertEqual(self.status_text(), "Status: Notifications enabled")
 
-        result = self.session.act({"kind": "click", "ref": self.find("radiobutton", "模式 B").ref})
+        result = self.session.act({"kind": "click", "ref": self.find("radiobutton", "Mode B").ref})
         self.assertTrue(result.ok, result.error)
-        self.assertIn("selected", self.find("radiobutton", "模式 B").states)
-        self.assertEqual(self.status_text(), "状态：模式 B")
+        self.assertIn("selected", self.find("radiobutton", "Mode B").states)
+        self.assertEqual(self.status_text(), "Status: Mode B")
 
-        result = self.session.act({"kind": "select", "ref": self.find("listitem", "条目 B").ref})
+        result = self.session.act({"kind": "select", "ref": self.find("listitem", "Item B").ref})
         self.assertTrue(result.ok, result.error)
-        self.assertIn("selected", self.find("listitem", "条目 B").states)
+        self.assertIn("selected", self.find("listitem", "Item B").states)
 
     def test_04_combobox_expand_select_and_set_value(self):
         combo = self.find("combobox")
         initial = combo.value
-        self.assertIn(initial, ("低", "中", "高"))
+        self.assertIn(initial, ("Low", "Medium", "High"))
         result = self.session.act({"kind": "expand", "ref": combo.ref})
         self.assertTrue(result.ok, result.error)
         self.assertIn("expanded", self.find("combobox").states)
-        option = self.find("listitem", "高")
+        option = self.find("listitem", "High")
         result = self.session.act({"kind": "select", "ref": option.ref})
         self.assertTrue(result.ok, result.error)
-        self.assertEqual(self.find("combobox").value, "高")
+        self.assertEqual(self.find("combobox").value, "High")
 
-        result = self.session.act({"kind": "set_value", "ref": self.find("combobox").ref, "text": "中"})
+        result = self.session.act({"kind": "set_value", "ref": self.find("combobox").ref, "text": "Medium"})
         self.assertTrue(result.ok, result.error)
-        self.assertEqual(self.find("combobox").value, "中")
+        self.assertEqual(self.find("combobox").value, "Medium")
 
     def test_05_type_text_and_old_ref_rejected(self):
         edit = self.find("edit")
         old_sid = self.session.current.snapshot_id
-        # 清空输入框后走真实键盘输入（SendInput）写入文本
-        result = self.session.act({"kind": "click", "ref": self.find("button", "清空").ref})
+        # Clear the edit box, then type through real keyboard input (SendInput)
+        result = self.session.act({"kind": "click", "ref": self.find("button", "Clear").ref})
         self.assertTrue(result.ok, result.error)
         result = self.session.act({"kind": "type", "ref": self.find("edit").ref, "text": "typed via keys"})
         self.assertTrue(result.ok, result.error)
@@ -157,7 +157,7 @@ class UiaSandboxIntegrationTests(unittest.TestCase):
     def test_06_hud_receives_mode_and_action_events(self):
         kinds = [event.kind for event in self.hud.events]
         self.assertIn("mode", kinds)
-        self.assertTrue(any(event.mode == "控件树 UIA" for event in self.hud.events))
+        self.assertTrue(any(event.mode == "UIA tree" for event in self.hud.events))
 
 
 if __name__ == "__main__":

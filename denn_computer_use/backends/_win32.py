@@ -29,7 +29,7 @@ WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 MK_LBUTTON = 0x0001
 
-# 这些窗口不是“可操作的应用窗口”，枚举时跳过
+# Shell/desktop helper windows that are not actionable app windows
 _SKIP_CLASSES = {
     "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
     "Windows.UI.Core.CoreWindow", "ApplicationManager_DesktopShellWindow",
@@ -392,13 +392,13 @@ def keys_display(keys: Any) -> str:
 
 
 def typing_display(text: str, limit: int = 22) -> str:
-    """Short typing pill label, e.g. ``"hello world" · 11 字``."""
+    """Short typing pill label, e.g. ``"hello world" · 11 chars``."""
     raw = str(text)
     flat = raw.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ⏎ ")
     flat = " ".join(flat.split())
     if len(flat) > limit:
         flat = flat[: limit - 1] + "…"
-    return '"%s" · %d 字' % (flat, len(raw))
+    return '"%s" · %d chars' % (flat, len(raw))
 
 
 _INPUT_OBSERVER = None
@@ -421,7 +421,7 @@ def set_key_observer(callback) -> None:
     """Register ``callback(kind, label, x, y)`` for keycap / typing pills.
 
     ``kind`` is ``"keys"`` (label like ``"Ctrl + S"``) or ``"typing"`` (label
-    like ``'"hello" · 5 字'``).  Same real-input-only contract as the ripple
+    like ``'"hello" · 5 chars'``).  Same real-input-only contract as the ripple
     observer.
     """
     global _KEY_OBSERVER

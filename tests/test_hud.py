@@ -30,12 +30,12 @@ class RecordingHudEffectTests(unittest.TestCase):
 
     def test_records_pause_banner(self):
         hud = RecordingHud()
-        hud.set_paused(True, "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复")
+        hud.set_paused(True, "⏸ Desktop control paused · press Ctrl+Alt+P to resume")
         self.assertTrue(hud.paused)
         hud.set_paused(False)
         self.assertFalse(hud.paused)
         self.assertEqual(hud.effects, [
-            ("paused", True, "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复"),
+            ("paused", True, "⏸ Desktop control paused · press Ctrl+Alt+P to resume"),
             ("paused", False, ""),
         ])
 
@@ -89,8 +89,8 @@ class InputObserverTests(unittest.TestCase):
         try:
             _win32.set_key_observer(lambda kind, label, x, y: seen.append((kind, label)))
             _win32._observe_key("keys", "Ctrl + S")
-            _win32._observe_key("typing", '"hi" · 2 字')
-            self.assertEqual(seen, [("keys", "Ctrl + S"), ("typing", '"hi" · 2 字')])
+            _win32._observe_key("typing", '"hi" · 2 chars')
+            self.assertEqual(seen, [("keys", "Ctrl + S"), ("typing", '"hi" · 2 chars')])
 
             def boom(kind, label, x, y):
                 raise RuntimeError("boom")
@@ -122,7 +122,7 @@ class TkHudLifecycleTests(unittest.TestCase):
         try:
             time.sleep(0.15)
             self.assertFalse(hud._visible)
-            hud.emit(HudEvent(kind="mode", mode="控件树 UIA", text="观察 s1 · 3 个节点"))
+            hud.emit(HudEvent(kind="mode", mode="UIA tree", text="snapshot s1 · 3 nodes"))
             self.assertTrue(self._wait(lambda: hud._visible, 1.5))
             hud.emit(HudEvent(kind="result", level="ok", text="✓ click e1"))
             self.assertTrue(self._wait(lambda: not hud._visible, 2.0))
@@ -132,7 +132,7 @@ class TkHudLifecycleTests(unittest.TestCase):
             hud.ripple(200, 200, "click")
             hud.ripple(260, 220, "keys")
             hud.keycap("Ctrl + S", "keys", 260, 220)
-            hud.keycap('"hello" · 5 字', "typing", 260, 260)
+            hud.keycap('"hello" · 5 chars', "typing", 260, 260)
             hud.highlight((220, 180, 220, 40), kind="click", label="Save")
             time.sleep(0.1)
             self.assertTrue(self._wait(lambda: hud._glow_alpha > 0.15, 2.0))
@@ -157,9 +157,9 @@ class TkHudLifecycleTests(unittest.TestCase):
         hud = TkHud(linger_ms=300)
         try:
             # First drive the HUD so the rainbow edge glow is active.
-            hud.emit(HudEvent(kind="mode", mode="控件树 UIA", text="观察 s1 · 3 个节点"))
+            hud.emit(HudEvent(kind="mode", mode="UIA tree", text="snapshot s1 · 3 nodes"))
             self.assertTrue(self._wait(lambda: hud._glow_alpha > 0.15, 2.0))
-            hud.set_paused(True, "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复")
+            hud.set_paused(True, "⏸ Desktop control paused · press Ctrl+Alt+P to resume")
             self.assertTrue(self._wait(lambda: hud._visible and hud._paused, 1.5))
             # Paused means AI is waiting/idle: the rainbow driving border
             # must fade away even though the amber pause panel stays visible.

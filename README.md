@@ -1,141 +1,224 @@
 # denn-computer-use
 
-控件树优先的 computer-use 底座（眼睛和手，不含模型）。
+**Accessibility-tree-first computer use for AI agents — the eyes and hands, without the brain.**
 
-给 Console / Claude Code / Codex 这类 agent 提供统一的「观察 → 操作 → 验证」会话：
-优先读无障碍控件树（Windows UI Automation / Chrome DevTools），读不到时按阶梯退化到
-窗口消息、截屏视觉，最后拒绝。默认 headless：不移动真实光标、不抢前台焦点。
+`denn-computer-use` gives agents such as Claude Code, Codex, or any MCP-compatible host a
+uniform **observe → act → verify** loop on Windows desktops. It reads the UI Automation
+control tree first, falls back through a cost ladder only when needed, and exposes everything
+through a zero-dependency Python library, CLI, and stdio MCP server.
 
-> 包名 `denn_computer_use`，命令 `denn-cu`，仓库 **private**。
+> Package `denn_computer_use` · CLI `denn-cu` · MCP server `denn-cu mcp`
 
-## 定位
+## Why denn?
 
-- **没有脑子**：不内置模型、不做规划、不记记忆。`snapshot` 给出带短 ref 的精简控件树，
-  调用方模型决定下一步；`act` 按 ref 执行并返回新的 snapshot + diff。
-- **语义优先**：能读控件树就不看像素；能 `click`（Invoke）/ `set_value` 就不动鼠标。
-- **ref 绑定快照**：ref 只属于生成它的 snapshot。旧快照的 ref 一律 `REF_OUT_OF_SNAPSHOT`，
-  查不到就 `NOT_FOUND`；后端执行前重定位失败是 `STALE_REF`。绝不猜。
-- **快慢阶梯**：`programmatic`（零模型）→ `semantic`（UIA / CDP DOM·AX，同属一档）→
-  `window_message` → `vision` → `refuse`。详见 `docs/design.md`。
-- **HUD**：操作时在屏幕右上角显示半透明只读小窗（黑色底 `alpha=0.66`，`DENN_HUD_ALPHA` 可调），展示会话身份徽标/强调色、当前模式与最近操作、结果；**启动不显示、空闲自动隐藏**（`result` 后默认 2.5s，`DENN_HUD_LINGER_MS` 可调）；驱动期间屏幕四边有**彩虹呼吸 glow**（4 边色相错开 90° 缓转）。所有 HUD 窗口使用 `WDA_EXCLUDEFROMCAPTURE` 排除出截图/录屏。
-- **操作可视化**（真实输入才出现，UIA 语义动作只亮高亮框、不碰鼠标）：
-  - 点击/按键：指针处软边扩散 ripple（click 青 `#38bdf8` / keys 琥珀 `#fbbf24`，多层渐变淡出）+ keycap 键帽胶囊（`Ctrl + S`）/ typing 输入胶囊；
-  - 语义动作：`act` 成功后目标元素的渐变高亮框（click / set_value / toggle 等随动作着色）；
-  - 截图/录屏：`capture` MCP 工具（`screenshot` / `start` / `stop`）与 `denn-cu screenshot` 命令；捕获时整屏 16px 黄色渐变边框（外 4px 实心 `#fde047` + 4 段点阵淡出），`start` 期间持续显示。
+- **No model inside.** It does not plan, call an LLM, or remember anything. `snapshot` returns a
+  compact control tree with short refs; your agent decides what to do next; `act` executes one
+  action by ref and returns a fresh snapshot plus a diff.
+- **Semantic first, mouse-free by default.** If a control supports `Invoke`, `Value`,
+  `SelectionItem`, `Toggle`, or `ExpandCollapse`, denn uses it without moving the real cursor or
+  stealing focus. Real mouse/keyboard input is reserved for `pointer_click`, `type`, `press`, and
+  `key`.
+- **Refs are bound to snapshots.** A ref is only valid in the snapshot that produced it. Stale or
+  ambiguous refs fail loudly with `REF_OUT_OF_SNAPSHOT`, `STALE_REF`, `NOT_FOUND`, or
+  `AMBIGUOUS_TARGET` — denn never guesses coordinates.
+- **Explicit fallback ladder.** `programmatic` → `semantic` (UIA control tree) → `window_message`
+  → `vision` → `refuse`. See [docs/design.md](docs/design.md).
+- **Human-safe by design.** A global pause hotkey and an Allow/Deny takeover dialog keep the
+  person in control of their own desktop.
+- **Visible but unobtrusive.** A read-only, click-through HUD in the top-right corner shows the
+  active mode, action, result, and a session identity badge. It stays hidden until work starts,
+  auto-hides after the result, and is excluded from screenshots/recordings.
+- **Zero third-party dependencies.** Pure Python standard library (`ctypes`, `tkinter`, `zlib`).
 
-## 状态
+## Features
 
-**M1（当前，已接入 UAC 默认 MCP）**：Windows UI Automation 后端（UIA 缓存遍历）+
-Win32 输入助手 + 会话持久化 `session_resume` + 右上角 HUD（空闲自动隐藏、身份色、彩虹呼吸 glow、
-软边 ripple、keycap/typing 胶囊、语义动作高亮、整屏黄色渐变捕获边框、截屏排除）+
-纯标准库截屏 `capture.py` + stdio MCP（8 工具：`status` / `list_windows` / `snapshot` / `act` /
-`pause` / `resume` / `capture` / `session_resume`）+ CLI + 单测 105 条（纯标准库，零依赖）。
+- Windows UI Automation backend with batched cache traversal for lower latency.
+- Semantic actions: `click`, `set_value`, `type`, `focus`, `toggle`, `check`, `uncheck`,
+  `select`, `expand`, `collapse`, `scroll`, `wait`, `press`, `key`, `pointer_click`.
+- Snapshot diffs after every action, plus session persistence and `session_resume` across MCP
+  reconnects.
+- Native input feedback: soft ripple rings at the pointer, keycap/typing pills, target-element
+  highlights, a rainbow breathing screen-edge glow, and a yellow capture frame.
+- Full-screen PNG capture with a pure-stdlib GDI encoder.
+- Pause/resume across processes (`Ctrl+Alt+P` or `denn-cu pause` / `resume`) and consent before
+  real mouse/keyboard takeover.
+- Stdio MCP server exposing eight tools: `status`, `list_windows`, `snapshot`, `act`, `pause`,
+  `resume`, `capture`, `session_resume`.
 
-- **人机冲突控制（M1.3）**：
-  - **暂停 / 恢复**：全局热键 `Ctrl+Alt+P`（被占用时自动回退 `Ctrl+Alt+Shift+P` → `Ctrl+Alt+F9` → `Ctrl+Shift+F10`，
-    实际生效键见 `status` 的 `hotkey:` 行与 HUD 横幅）、CLI `denn-cu pause [--reason ..] [--seconds N]` / `denn-cu resume`、
-    MCP 工具 `pause` / `resume`。暂停态写共享文件 `%DENN_STATE_DIR%/control.json`，所有 MCP 会话生效；暂停时
-    除 `act kind=wait` 与只读工具外一律返回 `PAUSED_BY_USER`，HUD 常驻「● 已暂停」。
-  - **接管确认**：AI 做真实键鼠动作（`type` / `press` / `key` / `pointer_click`，`set_value` 退化键盘输入）前
-    弹置顶窗「AI 请求接管鼠标/键盘」：允许 / 拒绝，10s 无人点击自动允许；倒计时内人动键鼠 → `USER_CONTROL`，
-    拒绝 → `CONTROL_DENIED`，弹窗失败 → `CONTROL_UNAVAILABLE`；允许后进入控制期不再重复弹窗，直到人动键鼠收回
-    或暂停。详见 `docs/design.md` §16。
+## Requirements
 
-- **性能**：`IUIAutomationCacheRequest` 批量缓存遍历（单次跨进程往返取回属性与 pattern），
-  动作后 80ms settle + 单次快照。实测 sandbox snapshot 935→197ms、act 1012→484ms；
-  计算器 snapshot 233ms、act 470ms（详见 `docs/design.md`「缓存遍历」）。
-- **指针轨迹**：只有显式 `pointer_click` 才移动系统光标，默认 120ms ease-out 轨迹
-  （`instant=true` 跳过）；`click` / `set_value` 等语义动作一律不碰鼠标。
-- **会话恢复**：`snapshot`/`act` 后自动持久化到 `%DENN_STATE_DIR%`（默认 `~/.denn-computer-use/sessions`，
-  最多 20 条）；`session_resume` 按 `window_id`（兜底 app/title）重绑窗口并返回新快照。
+- Windows 10 (1809+) or Windows 11
+- Python 3.9+
 
-**给 AI 的指导**：`skills/denn-computer-use/SKILL.md`（同一份安装在 `universal_ai_console/skills/denn-computer-use/SKILL.md`）——
-vdesk vs computer-use 路由决策、多对话并行约定、能力声明与降级阶梯、标准操作循环。
-
-## 快速开始
-
-Windows + Python 3.9+（本机用 `C:\Program Files\Python39\python.exe`），纯标准库：
+## Quick start
 
 ```powershell
-cd "D:\ai projects\denn-computer-use"
-
-# 内存演示（不触达真实桌面）
-& "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use demo
-
-# 带右上角半透明 HUD 的演示（约 8 秒）
-& "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use demo --hud
-
-# 只看 HUD 效果（加 --effects 同时演示 ripple、keycap、元素高亮、整屏黄色边框）
-& "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use hud-preview --seconds 3 --effects
-
-# 截全屏到 PNG（默认存到状态目录 captures/，可用 --out 指定）
-& "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use screenshot --out var\shot.png
-
-# snapshot（JSON 信封）
-& "C:\Program Files\Python39\python.exe" -X utf8 -m denn_computer_use snapshot --app "Demo Notes" --json
-
-# 单测
-& "C:\Program Files\Python39\python.exe" -m unittest discover -s tests -v
+git clone https://github.com/DennLiang/denn-computer-use.git
+cd denn-computer-use
+pip install -e .
 ```
 
-## 环境开关
+Run the in-memory demo (never touches the desktop):
 
-| 变量 | 默认 | 说明 |
-|---|---|---|
-| `DENN_HUD` | MCP 默认开 | `0` 全关 HUD |
-| `DENN_HUD_LINGER_MS` | `2500` | 最后一条结果后停留多久自动隐藏 |
-| `DENN_HUD_ALPHA` | `0.66` | 面板底色不透明度（0.35–0.95） |
-| `DENN_HUD_EXCLUDE` | `1` | `WDA_EXCLUDEFROMCAPTURE` 把 HUD/特效排除出截图与录屏（预览截图时设 `0`） |
-| `DENN_HUD_EFFECTS` | `1` | 总开关；`DENN_HUD_RIPPLE/FRAME/KEYCAP/HIGHLIGHT/GLOW=0` 单独关闭 |
-| `DENN_HUD_LABEL` / `DENN_HUD_ACCENT` | 自动 | 身份标签/强调色；默认取 `VDESK_NAME`/`VDESK_PORT` 或 session id 后 4 位 + 稳定色板 |
-| `DENN_CAPTURE_DIR` | 状态目录 `captures/` | `capture screenshot` 默认输出目录 |
-| `DENN_CONSENT` | uia 开 / fake 关 | `0` 关闭接管弹窗（自动允许，e2e 用），`1` 强制开 |
-| `DENN_CONSENT_COUNTDOWN` | `10` | 接管确认倒计时秒数；`0` = 不问直接允许 |
-| `DENN_CONSENT_IDLE` | `10` | 被拒 / `USER_CONTROL` 后需用户空闲多少秒才会再次弹窗 |
-| `DENN_PAUSE_HOTKEY` | 自动回退链 | 指定暂停热键（如 `ctrl+alt+p`）；不设则依次尝试 `ctrl+alt+p` → `ctrl+alt+shift+p` → `ctrl+alt+f9` → `ctrl+shift+f10` |
-| `DENN_STATE_DIR` | `~/.denn-computer-use` | 共享状态目录：`control.json`（暂停态）、`sessions/`、`captures/` |
-
-## 目录结构
-
+```powershell
+python -X utf8 -m denn_computer_use demo
 ```
+
+Preview the HUD and visual effects:
+
+```powershell
+python -X utf8 -m denn_computer_use hud-preview --seconds 3 --effects
+```
+
+Take a real snapshot of a window:
+
+```powershell
+python -X utf8 -m denn_computer_use snapshot --app "Notepad" --json
+```
+
+List visible windows and backends:
+
+```powershell
+python -X utf8 -m denn_computer_use windows
+python -X utf8 -m denn_computer_use backends
+```
+
+Run the test suite:
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+Set `DENN_TEST_GUI=1` to include the Tk HUD integration tests on Windows.
+
+## Use as an MCP server
+
+Any MCP-compatible client can launch the stdio server:
+
+```json
+{
+  "mcpServers": {
+    "denn-computer-use": {
+      "command": "python",
+      "args": ["-X", "utf8", "-m", "denn_computer_use", "mcp"],
+      "env": {
+        "DENN_HUD": "1",
+        "DENN_CONSENT": "1"
+      }
+    }
+  }
+}
+```
+
+Or, after installing the package, use `denn-cu mcp`.
+
+Typical tool sequence:
+
+1. `status` — read backend, capabilities, pause/consent state, hotkey.
+2. `list_windows` — find the target `window_id`.
+3. `snapshot` — get the control tree with short refs such as `e3` or `@s1a2b3c4d:e3`.
+4. `act` — perform one semantic action; the result includes a new snapshot and diff.
+5. `capture` — optionally take a screenshot (`{"action": "screenshot"}`) or toggle the
+   recording frame (`start` / `stop`).
+6. `session_resume` — rebind a saved session after reconnecting.
+
+For an agent-oriented guide, see [skills/denn-computer-use/SKILL.md](skills/denn-computer-use/SKILL.md).
+
+## Safety and human control
+
+- **Pause anytime:** press `Ctrl+Alt+P` (falls back to `Ctrl+Alt+Shift+P`, `Ctrl+Alt+F9`, then
+  `Ctrl+Shift+F10` if the hotkey is taken) or run `denn-cu pause`. While paused, every write
+  action returns `PAUSED_BY_USER`; read-only tools and `wait` still work. Resume with the hotkey,
+  `denn-cu resume`, or the MCP `resume` tool.
+- **Takeover consent:** before real mouse/keyboard input (`type`, `press`, `key`,
+  `pointer_click`, or keyboard fallback for `set_value`), a top-most dialog asks the person to
+  Allow or Deny, with a 10-second auto-allow countdown. Touching the mouse/keyboard during the
+  countdown keeps control with the person (`USER_CONTROL`). Denying returns `CONTROL_DENIED`.
+- **Headless by default:** semantic actions do not move the cursor or raise windows. Only
+  `pointer_click` moves the real cursor, and `type` / `press` / `key` require foreground focus.
+- **Opt-out switches:** `DENN_CONSENT=0` disables the consent dialog (for tests/unattended
+  automation); `DENN_HUD=0` hides the HUD.
+
+## Environment variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DENN_HUD` | on for MCP | `0` disables the HUD entirely |
+| `DENN_HUD_LINGER_MS` | `2500` | How long the panel stays after the last result |
+| `DENN_HUD_ALPHA` | `0.66` | Panel background opacity (`0.35`–`0.95`) |
+| `DENN_HUD_EXCLUDE` | `1` | Exclude HUD/effects from capture via `WDA_EXCLUDEFROMCAPTURE` |
+| `DENN_HUD_EFFECTS` | `1` | Master effect switch; `DENN_HUD_RIPPLE/FRAME/KEYCAP/HIGHLIGHT/GLOW=0` disables one |
+| `DENN_HUD_LABEL` / `DENN_HUD_ACCENT` | auto | Identity label / accent colour |
+| `DENN_CAPTURE_DIR` | state dir `captures/` | Default output directory for `capture` screenshots |
+| `DENN_CONSENT` | on for `uia`, off for `fake` | `0` auto-allows (tests/E2E), `1` forces the dialog |
+| `DENN_CONSENT_COUNTDOWN` | `10` | Consent countdown in seconds; `0` allows without asking |
+| `DENN_CONSENT_IDLE` | `10` | Idle seconds required before asking again after a denial |
+| `DENN_PAUSE_HOTKEY` | fallback chain | Explicit pause hotkey, e.g. `ctrl+alt+p` |
+| `DENN_STATE_DIR` | `~/.denn-computer-use` | Shared state: `control.json`, `sessions/`, `captures/` |
+
+## CLI reference
+
+| Command | Purpose |
+| --- | --- |
+| `denn-cu demo [--hud] [--json]` | Scripted in-memory demo of snapshot/act/diff |
+| `denn-cu windows [--json]` | List visible top-level windows |
+| `denn-cu snapshot --app NAME [--json]` | Take a UIA snapshot of a window |
+| `denn-cu backends` | Show available backends |
+| `denn-cu mcp [--backend fake\|uia] [--no-hud]` | Run the stdio MCP server |
+| `denn-cu hud-preview [--seconds N] [--effects]` | Preview HUD and visual effects |
+| `denn-cu screenshot [--out PATH] [--json]` | Capture the screen to PNG |
+| `denn-cu pause [--reason TEXT] [--seconds N]` | Pause desktop control |
+| `denn-cu resume` | Resume desktop control |
+
+## Project structure
+
+```text
 denn_computer_use/
-  __init__.py / __main__.py
-  errors.py          统一错误码（DennError）
+  errors.py          unified error codes (DennError)
   models.py          Node / Snapshot / Ref / Action / ActResult / SnapshotDiff
-  session.py         Session：snapshot / act(refresh+diff) / ref 校验 / HUD 事件 / 暂停与接管守卫
-  session_store.py   会话 JSON 持久化（原子写、最多 20 条）
-  control.py         共享暂停态 control.json（读/写/描述/HUD 横幅）
-  consent.py         接管确认判定：DialogConsent / AutoConsent / 用户输入空闲检测
-  consent_dialog.py  独立 Tk 子进程：允许/拒绝弹窗（10s 倒计时，退出码 10/11/12）
-  hotkey.py          全局暂停热键（RegisterHotKey + PeekMessage 轮询线程，自动回退候选键）
-  mcp_server.py      stdio MCP（status / list_windows / snapshot / act / pause / resume / capture / session_resume）
-  ladder.py          快慢阶梯 Tier 与路由策略（surface → HUD 模式标签）
-  hud.py             半透明右上角 HUD + 彩虹呼吸 glow + 软边 ripple / keycap / 元素高亮 / 黄色渐变边框；NullHud/RecordingHud
-  capture.py         纯标准库 GDI 截屏 → PNG（GetDIBits + zlib）
-  cli.py             denn-cu CLI（demo / snapshot / backends / hud-preview / screenshot / pause / resume）
+  session.py         Session: snapshot / act / ref checks / diffs / HUD events / pause guards
+  session_store.py   atomic JSON session persistence (up to 20 sessions)
+  control.py         shared pause flag control.json
+  consent.py         takeover consent logic (dialog / auto / idle detection)
+  consent_dialog.py  standalone Tk Allow/Deny dialog subprocess
+  hotkey.py          global pause hotkey listener with fallback chords
+  mcp_server.py      stdio MCP server (8 tools)
+  ladder.py          capability ladder and routing policy
+  hud.py             top-right HUD, glow, ripple, keycap, highlight, capture frame
+  capture.py         pure-stdlib GDI screen capture to PNG
+  cli.py             denn-cu CLI
   backends/
-    base.py          Backend 抽象接口
-    fake.py          内存演示后端（Demo Notes）
-    uia.py           Windows UI Automation 后端（缓存遍历 + 语义动作 + 窗口消息兜底）
-    _win32.py        Win32 助手：真实点击 / 缓动指针 / 键盘输入 / 输入观测与 keycap 文案
+    base.py          Backend interface
+    fake.py          in-memory demo backend (Demo Notes)
+    uia.py           Windows UI Automation backend (cached traversal)
+    _win32.py        Win32 helper: real click, eased pointer, keyboard, observers
 tools/
-  uia_sandbox.py     组件靶场（多类 Win32/Tk 控件，供 e2e 操纵验证）
-  uac_mcp_e2e.py     UAC MCP 端到端脚本（8 工具全链路 + pause/resume + capture + session_resume）
-tests/               纯 unittest
+  uia_sandbox.py     Win32 component sandbox for integration tests
+  mcp_e2e.py         end-to-end stdio MCP smoke test (sandbox + Calculator + capture + HUD)
+tests/               unittest suite
 docs/
-  design.md          设计：对象模型、协议、错误码、阶梯、后端要点、里程碑
-  references.md      参考项目与借鉴条款
+  design.md          object model, protocol, error codes, ladder, backend notes
+  references.md      related projects and design credits
 ```
 
-## 文档
+## Documentation
 
-- [docs/design.md](docs/design.md)
-- [docs/references.md](docs/references.md)
-- [skills/denn-computer-use/SKILL.md](skills/denn-computer-use/SKILL.md) —— 给 AI 的使用指导（工具选择、并行约定、能力声明、操作循环）
+- [docs/design.md](docs/design.md) — architecture and protocol details
+- [docs/references.md](docs/references.md) — prior art and design credits
+- [skills/denn-computer-use/SKILL.md](skills/denn-computer-use/SKILL.md) — agent usage guide
 
-## 和 vdesk / universal_ai_console 的关系
+## Status
 
-- **vdesk**（`D:\ai projects\vdesk`）：桌面空间与宿主——隐藏桌面、抓帧、UIA/UIA2 树、
-  CDP 会话、键鼠投递。denn 既可以跑在当前桌面，也可以跑在 vdesk 的隐藏桌面里。
-- **universal_ai_console**：规划器 / 大脑 / UI 入口，通过 CLI 或 MCP（M3）调用 denn。
-- **Freefall / Skydive**：竞品参考，denn 只做其中「眼睛和手」那一层，不做模型和语音。
+M1.3 is implemented: UIA backend with cached traversal, Win32 input helper, `session_resume`,
+HUD with effects, pure-stdlib capture, stdio MCP server with 8 tools, CLI, pause/resume hotkey,
+and takeover consent dialog. Planned next: CDP/DOM backend, batch actions, safety policies, and
+optional vision fallback. See [docs/design.md](docs/design.md) for the milestone details.
+
+## Contributing
+
+Contributions are welcome — bug reports, backend implementations, tests, and documentation.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+
+## License
+
+[MIT](LICENSE)

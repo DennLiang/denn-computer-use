@@ -92,15 +92,15 @@ def cmd_demo(args: argparse.Namespace) -> int:
         steps.append({"step": "snapshot", "snapshot": snap.to_dict()})
         first_snapshot_id = snap.snapshot_id
         if human:
-            print("[demo] backend=fake（内存演示，不触达真实桌面）")
+            print("[demo] backend=fake (in-memory demo, no real desktop access)")
             _print_snapshot(snap)
         wait()
 
         do_act({"kind": "set_value", "ref": "e2", "text": "buy milk"})
         do_act({"kind": "click", "ref": "e3"})
-        # 旧快照的 ref 必须被拒绝，需要重新 snapshot
+        # Refs from an old snapshot must be rejected; take a fresh snapshot instead
         do_act({"kind": "click", "ref": "@%s:e4" % first_snapshot_id})
-        # 非交互节点（状态文本）不支持 click
+        # Non-interactive nodes (status text) do not support click
         do_act({"kind": "click", "ref": "e5"})
         do_act({"kind": "wait", "ms": 50})
 
@@ -175,14 +175,14 @@ def cmd_hud_preview(args: argparse.Namespace) -> int:
     linger_ms = int(max(float(args.seconds), 0.0) * 1000) + 1500
     hud = TkHud(linger_ms=linger_ms, identity="preview", label="preview")
     script = [
-        (0.0, HudEvent(kind="mode", mode="控件树 UIA", text="观察 s1a2b3c4d · 57 个节点")),
+        (0.0, HudEvent(kind="mode", mode="UIA tree", text="snapshot s1a2b3c4d · 57 nodes")),
         (0.9, HudEvent(kind="action", text="click @s1a2b3c4d:e12")),
-        (0.4, HudEvent(kind="result", level="ok", text='✓ click @s1a2b3c4d:e12 · ~1 处变化：name "Ready" → "Saved"')),
+        (0.4, HudEvent(kind="result", level="ok", text='✓ click @s1a2b3c4d:e12 · ~1 change: name "Ready" → "Saved"')),
         (0.9, HudEvent(kind="action", text='set_value @s1a2b3c4d:e7 "hello"')),
-        (0.4, HudEvent(kind="result", level="ok", text="✓ set_value · ~2 处变化")),
-        (0.9, HudEvent(kind="mode", mode="控件树 CDP", text="观察 s2c4d6e8f · 128 个节点")),
+        (0.4, HudEvent(kind="result", level="ok", text="✓ set_value · ~2 changes")),
+        (0.9, HudEvent(kind="mode", mode="CDP tree", text="snapshot s2c4d6e8f · 128 nodes")),
         (0.4, HudEvent(kind="action", text="click @s2c4d6e8f:d18")),
-        (0.4, HudEvent(kind="result", level="error", text="✗ REF_OUT_OF_SNAPSHOT：旧快照的 ref 不能用")),
+        (0.4, HudEvent(kind="result", level="error", text="✗ REF_OUT_OF_SNAPSHOT: ref belongs to an old snapshot")),
     ]
     try:
         for delay, event in script:
@@ -204,8 +204,8 @@ def cmd_hud_preview(args: argparse.Namespace) -> int:
             hud.ripple(cx - 120, cy, "click")
             hud.ripple(cx + 140, cy - 40, "keys")
             hud.keycap("Ctrl + S", "keys", cx + 180, cy + 30)
-            hud.keycap('"hello world" · 11 字', "typing", cx + 180, cy + 96)
-            hud.highlight((cx - 230, cy - 96, 420, 46), kind="click", label="保存")
+            hud.keycap('"hello world" · 11 chars', "typing", cx + 180, cy + 96)
+            hud.highlight((cx - 230, cy - 96, 420, 46), kind="click", label="Save")
             hud.flash_capture(max(500, int(float(args.seconds) * 1000)))
         time.sleep(max(0.0, float(args.seconds)))
     finally:
@@ -299,8 +299,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "mcp":
+        # Forward everything after "mcp" to the MCP server parser, including
+        # options such as --backend and --no-hud.
+        from . import mcp_server
+        return mcp_server.main(raw_argv[1:])
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     if not args.command:
         parser.print_help()
         return 2

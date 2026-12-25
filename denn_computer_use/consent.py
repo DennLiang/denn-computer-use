@@ -4,7 +4,7 @@ Adapted from the earlier windows-mcp consent gate (docs/references.md §9):
 
 - only invasive actions need consent: ``type`` / ``press`` / ``key`` /
   ``pointer_click`` (and ``set_value`` when it falls back to keyboard typing);
-- a top-most 允许 / 拒绝 dialog with a countdown (default 10s);
+- a top-most Allow / Deny dialog with a countdown (default 10s);
 - countdown over WITHOUT any click auto-allows — but only if the person did
   not touch the mouse/keyboard during the countdown (then control stays with
   the person: ``USER_CONTROL``);
@@ -30,7 +30,7 @@ from typing import Callable, Optional
 #: Action kinds that send real mouse/keyboard input -> can conflict with a person at the desktop.
 INVASIVE_KINDS = frozenset(("type", "press", "key", "pointer_click"))
 
-#: After clicking 允许, input inside this window is the click itself, not a takeover.
+#: After clicking Allow, input inside this window is the click itself, not a takeover.
 GRACE_MS = 1000
 
 EXIT_ALLOW = 10
@@ -83,7 +83,7 @@ def tick_after(cur: int, floor: int) -> bool:
     """True when ``cur`` is strictly later than ``floor`` on the 32-bit tick clock.
 
     Handles both wrap-around (cur wrapped past 0) and a ``floor`` slightly in
-    the future (the 1s grace after clicking 允许): a diff that reads as negative
+    the future (the 1s grace after clicking Allow): a diff that reads as negative
     in signed 32-bit terms means "not after".
     """
     cur_i, floor_i = int(cur or 0), int(floor or 0)
@@ -107,7 +107,7 @@ def idle_seconds() -> float:
 @dataclass
 class ConsentRequest:
     kind: str            # type/press/key/pointer_click, or "keyboard" (set_value fallback)
-    summary: str         # shown in the dialog, e.g. 'type "hello" -> 记事本'
+    summary: str         # shown in the dialog, e.g. 'type "hello" -> Notepad'
     window: str = ""     # "app · title" of the target window
     countdown_s: float = 10.0
 
@@ -190,7 +190,7 @@ def ask_dialog(request: ConsentRequest, seconds: float) -> str:
 
 
 class DialogConsent:
-    """Ask the person with a top-most 允许/拒绝 dialog before an invasive action."""
+    """Ask the person with a top-most Allow/Deny dialog before an invasive action."""
 
     enabled = True
 

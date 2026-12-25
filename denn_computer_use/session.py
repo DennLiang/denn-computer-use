@@ -66,10 +66,10 @@ def _clip(value: Any, limit: int = 14) -> str:
 def _brief_diff(diff: SnapshotDiff) -> str:
     """Compact one-line diff summary for the HUD (full details stay in ActResult)."""
     if diff.is_empty:
-        return "无变化"
+        return "no changes"
     bits = []
     if diff.changed:
-        bits.append("%d 处变化" % len(diff.changed))
+        bits.append("%d changes" % len(diff.changed))
     if diff.added:
         bits.append("+%d" % len(diff.added))
     if diff.removed:
@@ -77,7 +77,7 @@ def _brief_diff(diff: SnapshotDiff) -> str:
     text = " ".join(bits)
     if diff.changed:
         field_name, (before, after) = next(iter(diff.changed[0].fields.items()))
-        text += "：%s %s → %s" % (field_name, _clip(before), _clip(after))
+        text += ": %s %s → %s" % (field_name, _clip(before), _clip(after))
     return text
 
 
@@ -144,9 +144,9 @@ class Session:
         self.observe_control_state()
         if paused:
             self._emit(HudEvent(kind="result", level="warn", text=_short(
-                "⏸ 已暂停桌面控制（%s）" % (state.get("reason") or by))))
+                "⏸ Desktop control paused (%s)" % (state.get("reason") or by))))
         else:
-            self._emit(HudEvent(kind="result", level="ok", text=_short("▶ 桌面控制已恢复（%s）" % by)))
+            self._emit(HudEvent(kind="result", level="ok", text=_short("▶ Desktop control resumed (%s)" % by)))
         return state
 
     def toggle_paused(self, *, by: str = "user:hotkey", reason: str = "") -> Dict[str, Any]:
@@ -283,7 +283,7 @@ class Session:
             self._emit(HudEvent(
                 kind="mode",
                 mode=surface_mode_label(snap.surface),
-                text=_short("观察 %s · %d 个节点" % (snap.snapshot_id, len(snap.nodes))),
+                text=_short("snapshot %s · %d nodes" % (snap.snapshot_id, len(snap.nodes))),
             ))
         self._persist()
         return snap

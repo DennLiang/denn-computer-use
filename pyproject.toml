@@ -6,8 +6,35 @@ build-backend = "setuptools.build_meta"
 name = "denn-computer-use"
 version = "0.0.1"
 description = "Accessibility-tree-first computer use for AI agents (eyes and hands, no model inside)"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Denn Liang" }]
 requires-python = ">=3.9"
 dependencies = []
+keywords = [
+    "computer-use",
+    "mcp",
+    "uia",
+    "ui-automation",
+    "accessibility",
+    "windows",
+    "ai-agents",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Topic :: Desktop Environment",
+    "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://github.com/DennLiang/denn-computer-use"
+Repository = "https://github.com/DennLiang/denn-computer-use"
+Issues = "https://github.com/DennLiang/denn-computer-use/issues"
 
 [project.scripts]
 denn-cu = "denn_computer_use.cli:main"

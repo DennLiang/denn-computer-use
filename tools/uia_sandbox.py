@@ -1,10 +1,11 @@
-"""Win32 组件靶场：给 denn-computer-use / MCP 集成测试用的真实窗口。
+"""Win32 component sandbox: a real window for denn-computer-use / MCP integration tests.
 
-包含经典 Win32 控件：Static、Edit、Button、CheckBox、RadioButton、
-ComboBox、ListBox。每个控件交互都会改变顶部状态文本并写入
-``status.json``（如指定 --status-file），供测试端用 UIA 快照校验。
+Contains classic Win32 controls: Static, Edit, Button, CheckBox, RadioButton,
+ComboBox, and ListBox. Every interaction updates the status text at the top and
+writes ``status.json`` (when --status-file is given) so tests can verify the
+result through a UIA snapshot.
 
-用法：
+Usage:
     python tools/uia_sandbox.py [--auto-close 60] [--status-file var/sandbox_status.json]
 """
 from __future__ import annotations
@@ -118,12 +119,12 @@ ID_RADIO_B = 106
 ID_COMBO = 107
 ID_LIST = 108
 
-_STATE = {"hwnd": 0, "status_file": "", "status": "状态：就绪"}
+_STATE = {"hwnd": 0, "status_file": "", "status": "Status: Ready"}
 _WNDPROC_REF = None
 
 
 def _set_status(text: str) -> None:
-    _STATE["status"] = "状态：" + text
+    _STATE["status"] = "Status: " + text
     hwnd = _STATE["hwnd"]
     status = user32.GetDlgItem(hwnd, ID_STATUS)
     if status:
@@ -173,25 +174,25 @@ def _on_command(hwnd: int, wparam: int, lparam: int) -> None:
     if cid == ID_SAVE and code == BN_CLICKED:
         text = _control_text(hwnd, ID_EDIT).strip()
         ctrl = user32.GetDlgItem(hwnd, ID_LIST)
-        item = "已保存：" + (text or "(空)")
+        item = "Saved: " + (text or "(empty)")
         buf = ctypes.create_unicode_buffer(item)
         user32.SendMessageW(ctrl, LB_ADDSTRING, 0, ctypes.cast(buf, ctypes.c_void_p).value)
         count = int(user32.SendMessageW(ctrl, 0x018B, 0, 0))  # LB_GETCOUNT
         user32.SendMessageW(ctrl, LB_SETCURSEL, max(0, count - 1), 0)
-        _set_status("已保存 " + (text or "(空)"))
+        _set_status("Saved " + (text or "(empty)"))
     elif cid == ID_CLEAR and code == BN_CLICKED:
         edit = user32.GetDlgItem(hwnd, ID_EDIT)
         user32.SetWindowTextW(edit, "")
-        _set_status("已清空")
+        _set_status("Cleared")
     elif cid == ID_CHECK and code == BN_CLICKED:
         checked = user32.SendMessageW(lparam, 0x00F0, 0, 0)  # BM_GETCHECK
-        _set_status("通知已启用" if checked == 1 else "通知已关闭")
+        _set_status("Notifications enabled" if checked == 1 else "Notifications disabled")
     elif cid in (ID_RADIO_A, ID_RADIO_B) and code == BN_CLICKED:
-        _set_status("模式 " + ("A" if cid == ID_RADIO_A else "B"))
+        _set_status("Mode " + ("A" if cid == ID_RADIO_A else "B"))
     elif cid == ID_COMBO and code == CBN_SELCHANGE:
-        _set_status("优先级 " + _combo_text(hwnd, ID_COMBO))
+        _set_status("Priority " + _combo_text(hwnd, ID_COMBO))
     elif cid == ID_LIST and code == LBN_SELCHANGE:
-        _set_status("已选 " + _list_text(hwnd, ID_LIST))
+        _set_status("Selected " + _list_text(hwnd, ID_LIST))
 
 
 def _wndproc(hwnd, msg, wparam, lparam):
@@ -229,7 +230,7 @@ def run(auto_close: float = 0.0, status_file: str = "") -> int:
     user32.RegisterClassExW(ctypes.byref(wc))
 
     hwnd = user32.CreateWindowExW(
-        0, "DennSandboxWnd", "denn 组件靶场", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        0, "DennSandboxWnd", "Denn Sandbox", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         160, 120, 620, 460, None, None, hinstance, None)
     _STATE["hwnd"] = int(hwnd or 0)
     if not hwnd:
@@ -238,16 +239,16 @@ def run(auto_close: float = 0.0, status_file: str = "") -> int:
 
     font = gdi32.GetStockObject(17)  # DEFAULT_GUI_FONT
     controls = [
-        ("Static", "状态：就绪", SS_LEFT, 20, 16, 560, 24, ID_STATUS),
+        ("Static", "Status: Ready", SS_LEFT, 20, 16, 560, 24, ID_STATUS),
         ("Edit", "", ES_AUTOHSCROLL | WS_BORDER, 20, 52, 360, 26, ID_EDIT),
-        ("Button", "保存", 0, 400, 50, 80, 30, ID_SAVE),
-        ("Button", "清空", 0, 492, 50, 80, 30, ID_CLEAR),
-        ("Button", "启用通知", BS_AUTOCHECKBOX, 20, 96, 120, 24, ID_CHECK),
-        ("Button", "模式 A", BS_AUTORADIOBUTTON | WS_GROUP, 160, 96, 90, 24, ID_RADIO_A),
-        ("Button", "模式 B", BS_AUTORADIOBUTTON, 256, 96, 90, 24, ID_RADIO_B),
-        ("Static", "优先级", SS_LEFT, 20, 142, 70, 22, 202),
+        ("Button", "Save", 0, 400, 50, 80, 30, ID_SAVE),
+        ("Button", "Clear", 0, 492, 50, 80, 30, ID_CLEAR),
+        ("Button", "Enable notifications", BS_AUTOCHECKBOX, 20, 96, 120, 24, ID_CHECK),
+        ("Button", "Mode A", BS_AUTORADIOBUTTON | WS_GROUP, 160, 96, 90, 24, ID_RADIO_A),
+        ("Button", "Mode B", BS_AUTORADIOBUTTON, 256, 96, 90, 24, ID_RADIO_B),
+        ("Static", "Priority", SS_LEFT, 20, 142, 70, 22, 202),
         ("ComboBox", "", CBS_DROPDOWNLIST | WS_VSCROLL, 96, 138, 140, 140, ID_COMBO),
-        ("Static", "列表", SS_LEFT, 20, 186, 70, 22, 203),
+        ("Static", "Items", SS_LEFT, 20, 186, 70, 22, 203),
         ("ListBox", "", LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_BORDER | WS_VSCROLL, 96, 182, 200, 120, ID_LIST),
     ]
     for cls, text, style, x, y, width, height, cid in controls:
@@ -256,13 +257,13 @@ def run(auto_close: float = 0.0, status_file: str = "") -> int:
             user32.SendMessageW(ctrl, 0x0030, int(font), 0)  # WM_SETFONT
 
     combo = user32.GetDlgItem(hwnd, ID_COMBO)
-    for item in ("低", "中", "高"):
+    for item in ("Low", "Medium", "High"):
         buf = ctypes.create_unicode_buffer(item)
         user32.SendMessageW(combo, CB_ADDSTRING, 0, ctypes.cast(buf, ctypes.c_void_p).value)
     user32.SendMessageW(combo, CB_SETCURSEL, 0, 0)
 
     lst = user32.GetDlgItem(hwnd, ID_LIST)
-    for item in ("条目 A", "条目 B", "条目 C"):
+    for item in ("Item A", "Item B", "Item C"):
         buf = ctypes.create_unicode_buffer(item)
         user32.SendMessageW(lst, LB_ADDSTRING, 0, ctypes.cast(buf, ctypes.c_void_p).value)
 

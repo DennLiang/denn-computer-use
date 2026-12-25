@@ -36,19 +36,19 @@ TIER_ORDER: Tuple[Tier, ...] = (
 )
 
 TIER_LABELS: Dict[Tier, str] = {
-    Tier.PROGRAMMATIC: "程序化直操",
-    Tier.SEMANTIC: "控件树语义",
-    Tier.WINDOW_MESSAGE: "后台窗口消息",
-    Tier.VISION: "截屏视觉兜底",
-    Tier.REFUSE: "拒绝",
+    Tier.PROGRAMMATIC: "Programmatic direct",
+    Tier.SEMANTIC: "Control-tree semantic",
+    Tier.WINDOW_MESSAGE: "Background window messages",
+    Tier.VISION: "Vision screenshot fallback",
+    Tier.REFUSE: "Refuse",
 }
 
 SURFACE_LABELS: Dict[Surface, str] = {
-    Surface.FAKE: "演示 Fake",
-    Surface.UIA: "控件树 UIA",
-    Surface.CDP: "控件树 CDP",
-    Surface.WIN32: "窗口消息 Win32",
-    Surface.VISION: "截屏视觉",
+    Surface.FAKE: "Demo Fake",
+    Surface.UIA: "UIA tree",
+    Surface.CDP: "CDP tree",
+    Surface.WIN32: "Win32 messages",
+    Surface.VISION: "Vision fallback",
 }
 
 

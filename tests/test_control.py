@@ -26,21 +26,21 @@ class ControlStateTests(unittest.TestCase):
         self.assertEqual(control.describe(state), "active")
 
     def test_pause_resume_roundtrip(self):
-        state = control.set_paused(True, by="user:cli", reason="开会")
+        state = control.set_paused(True, by="user:cli", reason="meeting")
         self.assertTrue(state["paused"])
         self.assertEqual(state["by"], "user:cli")
-        self.assertEqual(state["reason"], "开会")
+        self.assertEqual(state["reason"], "meeting")
         self.assertIsNone(state["until"])
         text = control.describe(state)
         self.assertIn("paused", text)
         self.assertIn("by=user:cli", text)
-        self.assertIn("reason=开会", text)
+        self.assertIn("reason=meeting", text)
         self.assertIn("since=", text)
 
         # a second reader (another process) sees the same flag
         again = control.read_state()
         self.assertTrue(again["paused"])
-        self.assertEqual(again["reason"], "开会")
+        self.assertEqual(again["reason"], "meeting")
 
         state = control.set_paused(False, by="user:cli")
         self.assertFalse(state["paused"])
@@ -49,7 +49,7 @@ class ControlStateTests(unittest.TestCase):
 
     def test_timed_pause_expires_on_read(self):
         now = 1000000.0
-        control.set_paused(True, by="user:cli", reason="稍等", seconds=30, now=now)
+        control.set_paused(True, by="user:cli", reason="wait a moment", seconds=30, now=now)
         self.assertTrue(control.read_state(now=now + 10)["paused"])
         expired = control.read_state(now=now + 31)
         self.assertFalse(expired["paused"])
@@ -71,11 +71,11 @@ class ControlStateTests(unittest.TestCase):
         self.assertEqual(control.describe(state), "active")
 
     def test_banner_text(self):
-        state = control.set_paused(True, by="user:hotkey", reason="开个会")
+        state = control.set_paused(True, by="user:hotkey", reason="team meeting")
         banner = control.banner_text(state)
-        self.assertIn("已暂停", banner)
+        self.assertIn("paused", banner)
         self.assertIn("Ctrl+Alt+P", banner)
-        self.assertIn("开个会", banner)
+        self.assertIn("team meeting", banner)
         self.assertIn("Ctrl+Alt+P", control.banner_text({"paused": True}))
 
     def test_state_file_location(self):

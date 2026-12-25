@@ -73,10 +73,10 @@ class McpServerTests(unittest.TestCase):
 
     def test_pause_and_resume_tools(self):
         self._call("snapshot", {"app": "Demo Notes"})
-        text, is_error = self._call("pause", {"reason": "开会"})
+        text, is_error = self._call("pause", {"reason": "meeting"})
         self.assertFalse(is_error, text)
         self.assertIn("ok: paused", text)
-        self.assertIn("reason=开会", text)
+        self.assertIn("reason=meeting", text)
 
         # every write action is refused while paused, with a hint for the planner
         text, is_error = self._call("act", {"kind": "click", "ref": "e3"})
@@ -95,7 +95,7 @@ class McpServerTests(unittest.TestCase):
         text, _ = self._call("status")
         self.assertIn("control: paused", text)
         self.assertIn("by=ai:pause", text)
-        self.assertIn("reason=开会", text)
+        self.assertIn("reason=meeting", text)
         self.assertIn("consent: off", text)
         self.assertIn("tools: status, list_windows, snapshot, act, pause, resume, capture, session_resume", text)
         self.assertTrue(self.hud.paused)

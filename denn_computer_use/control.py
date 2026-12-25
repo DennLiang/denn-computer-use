@@ -4,7 +4,7 @@ Every session (the MCP process, CLI, a second agent's MCP process) shares one
 small JSON file:
 
     $DENN_STATE_DIR/control.json   (default ~/.denn-computer-use/control.json)
-    {"paused": true, "by": "user:hotkey", "reason": "开会", "set_at": 1766..., "until": null}
+    {"paused": true, "by": "user:hotkey", "reason": "meeting", "set_at": 1766..., "until": null}
 
 - paused = every write action is refused with ``PAUSED_BY_USER`` (read-only
   tools and ``act kind=wait`` keep working);
@@ -148,7 +148,7 @@ def hotkey_label() -> str:
 
 def banner_text(state: Dict[str, Any]) -> str:
     """Persistent HUD line while paused."""
-    text = "⏸ 已暂停桌面控制 · %s 恢复" % hotkey_label()
+    text = "⏸ Desktop control paused · press %s to resume" % hotkey_label()
     if state.get("reason"):
-        text += "（%s）" % state["reason"]
+        text += " (%s)" % state["reason"]
     return text

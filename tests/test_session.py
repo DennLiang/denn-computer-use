@@ -122,7 +122,7 @@ class SessionHudTests(unittest.TestCase):
         result = session.act({"kind": "set_value", "ref": "e2", "text": "hi"})
         self.assertTrue(result.ok)
         self.assertEqual([e.kind for e in hud.events], ["mode", "action", "result"])
-        self.assertEqual(hud.events[0].mode, "演示 Fake")
+        self.assertEqual(hud.events[0].mode, "Demo Fake")
         self.assertEqual(hud.events[1].level, "info")
         self.assertEqual(hud.events[2].level, "ok")
         self.assertIn("set_value", hud.events[1].text)
@@ -140,8 +140,8 @@ class SessionHudTests(unittest.TestCase):
 
 class LadderTests(unittest.TestCase):
     def test_surface_labels(self):
-        self.assertEqual(surface_mode_label(Surface.UIA), "控件树 UIA")
-        self.assertEqual(surface_mode_label(Surface.CDP), "控件树 CDP")
+        self.assertEqual(surface_mode_label(Surface.UIA), "UIA tree")
+        self.assertEqual(surface_mode_label(Surface.CDP), "CDP tree")
 
     def test_uia_route(self):
         route = plan_route(WindowInfo(window_id="w", surface=Surface.UIA))

@@ -145,7 +145,7 @@ class ConsentGateTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertEqual(result.error.code.value, "NOT_SUPPORTED")
         self.assertTrue(session.consent_granted)
-        self.tick[0] = 1800  # inside the 1s grace after clicking 允许
+        self.tick[0] = 1800  # inside the 1s grace after clicking Allow
         self.assertTrue(session.act({"kind": "type", "ref": "e2", "text": "a"}).ok)
         self.assertEqual(len(provider.requests), 1)  # no second dialog
         self.tick[0] = 2600  # later than our own input -> the human took the desktop back
@@ -223,7 +223,7 @@ class ConsentGateTests(unittest.TestCase):
         self.assertTrue(session.act({"kind": "type", "ref": "e2", "text": "a"}).ok)
         self.assertTrue(session.consent_granted)
 
-        session.set_paused(True, reason="开会", by="user:cli")
+        session.set_paused(True, reason="meeting", by="user:cli")
         self.assertFalse(session.consent_granted)
         for action in ({"kind": "click", "ref": "e3"},
                        {"kind": "set_value", "ref": "e2", "text": "b"},
@@ -231,14 +231,14 @@ class ConsentGateTests(unittest.TestCase):
             result = session.act(action)
             self.assertFalse(result.ok, action)
             self.assertEqual(result.error.code.value, "PAUSED_BY_USER", action)
-            self.assertEqual(result.error.details["reason"], "开会")
+            self.assertEqual(result.error.details["reason"], "meeting")
         self.assertEqual(len(provider.requests), 1)  # paused refuses before asking
         self.assertTrue(session.act({"kind": "wait", "ms": 1}).ok)
         session.snapshot(app="Demo Notes")  # read-only still fine
 
         # HUD stayed on the pause banner
         self.assertTrue(hud.paused)
-        self.assertIn(("paused", True, "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复（开会）"), hud.effects)
+        self.assertIn(("paused", True, "⏸ Desktop control paused · press Ctrl+Alt+P to resume (meeting)"), hud.effects)
 
         session.set_paused(False, by="user:cli")
         self.assertFalse(hud.paused)

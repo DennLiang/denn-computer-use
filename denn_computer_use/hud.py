@@ -109,11 +109,11 @@ LEVEL_COLORS = {
     "error": "#fca5a5",
 }
 MODE_COLORS = {
-    "演示 Fake": "#93c5fd",
-    "控件树 UIA": "#93c5fd",
-    "控件树 CDP": "#5eead4",
-    "窗口消息 Win32": "#fcd34d",
-    "截屏视觉": "#fdba74",
+    "Demo Fake": "#93c5fd",
+    "UIA tree": "#93c5fd",
+    "CDP tree": "#5eead4",
+    "Win32 messages": "#fcd34d",
+    "Vision fallback": "#fdba74",
 }
 
 # Distinct accent colours for parallel conversations / vdesk hosts.
@@ -468,30 +468,30 @@ class TkHud(Hud):
         header = tk.Frame(frame, bg=bg)
         header.pack(fill="x")
         tk.Label(header, text="denn-computer-use", bg=bg, fg="#f8fafc",
-                 font=("Microsoft YaHei UI", 10, "bold")).pack(side="left")
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
         self._identity_label = tk.Label(
             header, text=self.label, bg="#1e293b", fg=accent,
-            font=("Microsoft YaHei UI", 8, "bold"), padx=6, pady=0)
+            font=("Segoe UI", 8, "bold"), padx=6, pady=0)
         self._identity_label.pack(side="left", padx=(7, 0))
-        self._status_label = tk.Label(header, text="● 待命", bg=bg, fg="#94a3b8",
-                                      font=("Microsoft YaHei UI", 9))
+        self._status_label = tk.Label(header, text="● Idle", bg=bg, fg="#94a3b8",
+                                      font=("Segoe UI", 9))
         self._status_label.pack(side="right")
 
         mode_row = tk.Frame(frame, bg=bg)
         mode_row.pack(fill="x", pady=(8, 0))
-        tk.Label(mode_row, text="当前模式", bg=bg, fg="#94a3b8",
-                 font=("Microsoft YaHei UI", 9)).pack(side="left")
+        tk.Label(mode_row, text="Mode", bg=bg, fg="#94a3b8",
+                 font=("Segoe UI", 9)).pack(side="left")
         self._mode_label = tk.Label(mode_row, text="—", bg="#1e293b", fg="#93c5fd",
-                                    font=("Microsoft YaHei UI", 9, "bold"), padx=8, pady=1,
+                                    font=("Segoe UI", 9, "bold"), padx=8, pady=1,
                                     highlightbackground=accent, highlightthickness=1)
         self._mode_label.pack(side="left", padx=(8, 0))
 
         now_row = tk.Frame(frame, bg=bg)
         now_row.pack(fill="x", pady=(6, 0))
-        tk.Label(now_row, text="操作", bg=bg, fg="#94a3b8",
-                 font=("Microsoft YaHei UI", 9)).pack(side="left", anchor="n")
+        tk.Label(now_row, text="Action", bg=bg, fg="#94a3b8",
+                 font=("Segoe UI", 9)).pack(side="left", anchor="n")
         self._now_label = tk.Label(now_row, text="—", bg=bg, fg="#f8fafc",
-                                   font=("Microsoft YaHei UI", 10), anchor="w",
+                                   font=("Segoe UI", 10), anchor="w",
                                    justify="left", wraplength=self._width - 90)
         self._now_label.pack(side="left", padx=(8, 0), fill="x", expand=True)
 
@@ -499,14 +499,14 @@ class TkHud(Hud):
 
         self._log = tk.Text(frame, height=self._max_lines, width=48, bg=bg,
                             fg=LEVEL_COLORS["info"], bd=0, highlightthickness=0,
-                            font=("Microsoft YaHei UI", 9), wrap="none", cursor="arrow")
+                            font=("Segoe UI", 9), wrap="none", cursor="arrow")
         self._log.pack(fill="x")
         for level, color in LEVEL_COLORS.items():
             self._log.tag_configure(level, foreground=color)
         self._log.configure(state="disabled")
 
-        tk.Label(frame, text="只读 HUD · 不接收点击 · 不抢焦点", bg=bg, fg="#94a3b8",
-                 font=("Microsoft YaHei UI", 8)).pack(anchor="w", pady=(6, 0))
+        tk.Label(frame, text="Read-only HUD · click-through · never steals focus", bg=bg, fg="#94a3b8",
+                 font=("Segoe UI", 8)).pack(anchor="w", pady=(6, 0))
 
         root.update_idletasks()
         screen_width = root.winfo_screenwidth()
@@ -622,15 +622,15 @@ class TkHud(Hud):
                 if self._hide_job is not None:
                     self._root.after_cancel(self._hide_job)
                 self._hide_job = None
-                self._status_label.configure(text="● 已暂停 · AI 未操作", fg="#fbbf24")
-                self._now_label.configure(text=text or "⏸ 已暂停桌面控制 · Ctrl+Alt+P 恢复")
+                self._status_label.configure(text="● Paused · AI idle", fg="#fbbf24")
+                self._now_label.configure(text=text or "⏸ Desktop control paused · press Ctrl+Alt+P to resume")
             except Exception:
                 pass
             self._fit()
         else:
             try:
-                self._status_label.configure(text="● 就绪", fg="#94a3b8")
-                self._now_label.configure(text=text or "桌面控制已恢复")
+                self._status_label.configure(text="● Ready", fg="#94a3b8")
+                self._now_label.configure(text=text or "Desktop control resumed")
             except Exception:
                 pass
             self._fit()
@@ -644,22 +644,22 @@ class TkHud(Hud):
             color = MODE_COLORS.get(event.mode, self.accent)
             self._mode_label.configure(text=event.mode, fg=color)
         if self._paused:
-            # Keep the persistent "● 已暂停" banner; still show the latest text.
+            # Keep the persistent "● Paused" banner; still show the latest text.
             if event.kind == "result":
                 self._now_label.configure(text=event.text)
         elif event.kind == "mode":
-            self._status_label.configure(text="● 观察中", fg=self.accent)
+            self._status_label.configure(text="● Observing", fg=self.accent)
             self._now_label.configure(text=event.text)
         elif event.kind == "action":
-            self._status_label.configure(text="● 执行中", fg="#fbbf24")
+            self._status_label.configure(text="● Acting", fg="#fbbf24")
             self._now_label.configure(text=event.text)
         elif event.kind == "result":
             if event.level == "ok":
-                self._status_label.configure(text="● 完成", fg=LEVEL_COLORS["ok"])
+                self._status_label.configure(text="● Done", fg=LEVEL_COLORS["ok"])
             elif event.level in ("error", "warn"):
-                self._status_label.configure(text="● 拒绝", fg=LEVEL_COLORS["error"])
+                self._status_label.configure(text="● Refused", fg=LEVEL_COLORS["error"])
             else:
-                self._status_label.configure(text="● 就绪", fg="#94a3b8")
+                self._status_label.configure(text="● Ready", fg="#94a3b8")
             self._now_label.configure(text=event.text)
         self._log_lines.append(event)
         if len(self._log_lines) > self._max_lines:
@@ -917,7 +917,7 @@ class TkHud(Hud):
                 tk.Label(body, text="⌨", bg="#0b1220", fg="#fbbf24",
                          font=("Segoe UI Symbol", 10, "bold")).pack(side="left")
                 tk.Label(body, text=text, bg="#0b1220", fg="#f8fafc",
-                         font=("Microsoft YaHei UI", 9)).pack(side="left", padx=(6, 0))
+                         font=("Segoe UI", 9)).pack(side="left", padx=(6, 0))
             else:
                 parts = [part.strip() for part in text.split(" + ") if part.strip()]
                 if not parts:

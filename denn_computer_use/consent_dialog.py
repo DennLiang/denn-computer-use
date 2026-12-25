@@ -4,8 +4,8 @@
     python -I consent_dialog.py <seconds> <action summary> <window>
 
 Shown before the AI takes over the real mouse/keyboard (type / press / key /
-pointer_click, or the keyboard fallback of set_value).  Two buttons: 允许 / 拒绝;
-closing the window counts as 拒绝; no choice within <seconds> exits as timeout
+pointer_click, or the keyboard fallback of set_value).  Two buttons: Allow / Deny;
+closing the window counts as Deny; no choice within <seconds> exits as timeout
 (the parent then decides: auto-allow only if the person did not touch the
 mouse/keyboard during the countdown).
 
@@ -38,7 +38,7 @@ def _dpi_aware():
 
 
 def _font(size, weight="normal"):
-    return ("Microsoft YaHei UI", size, weight)
+    return ("Segoe UI", size, weight)
 
 
 def _show(seconds, summary, window):
@@ -46,7 +46,7 @@ def _show(seconds, summary, window):
 
     _dpi_aware()
     root = tk.Tk()
-    root.title("AI 请求接管鼠标 / 键盘")
+    root.title("AI requests control of mouse / keyboard")
     root.attributes("-topmost", True)
     root.resizable(False, False)
     root.configure(bg=BG, padx=24, pady=18)
@@ -64,29 +64,29 @@ def _show(seconds, summary, window):
 
     root.protocol("WM_DELETE_WINDOW", lambda: finish(EXIT_DENY))
 
-    tk.Label(root, text="AI 请求接管鼠标 / 键盘", bg=BG, fg=FG,
+    tk.Label(root, text="AI requests control of mouse / keyboard", bg=BG, fg=FG,
              font=_font(13, "bold"), anchor="w").pack(fill="x")
     if summary:
-        tk.Label(root, text="动作：" + summary[:140], bg=BG, fg=FG, font=_font(10),
+        tk.Label(root, text="Action: " + summary[:140], bg=BG, fg=FG, font=_font(10),
                  anchor="w", justify="left", wraplength=430).pack(fill="x", pady=(12, 0))
     if window:
-        tk.Label(root, text="窗口：" + window[:140], bg=BG, fg=DIM, font=_font(9),
+        tk.Label(root, text="Window: " + window[:140], bg=BG, fg=DIM, font=_font(9),
                  anchor="w", justify="left", wraplength=430).pack(fill="x", pady=(4, 0))
 
     countdown = tk.Label(root, text="", bg=BG, fg=ACCENT, font=_font(11, "bold"),
                          anchor="w")
     countdown.pack(fill="x", pady=(14, 0))
-    tk.Label(root, text="倒计时内使用鼠标或键盘且不选择，将保持由你控制。", bg=BG, fg=DIM,
+    tk.Label(root, text="Using the mouse or keyboard during the countdown without choosing keeps control with you.", bg=BG, fg=DIM,
              font=_font(9), anchor="w", justify="left", wraplength=430).pack(fill="x", pady=(4, 0))
 
     buttons = tk.Frame(root, bg=BG)
     buttons.pack(fill="x", pady=(16, 0))
     # takefocus=0: answer by click only, so no key is still held when control begins.
-    tk.Button(buttons, text="允许", width=10, takefocus=0, font=_font(10, "bold"),
+    tk.Button(buttons, text="Allow", width=10, takefocus=0, font=_font(10, "bold"),
               bg=PANEL, fg=FG, activebackground="#334155", activeforeground=FG,
               relief="flat", cursor="hand2",
               command=lambda: finish(EXIT_ALLOW)).pack(side="left")
-    tk.Button(buttons, text="拒绝", width=10, takefocus=0, font=_font(10),
+    tk.Button(buttons, text="Deny", width=10, takefocus=0, font=_font(10),
               bg=PANEL, fg=DIM, activebackground="#334155", activeforeground=FG,
               relief="flat", cursor="hand2",
               command=lambda: finish(EXIT_DENY)).pack(side="right")
@@ -97,7 +97,7 @@ def _show(seconds, summary, window):
         if left <= 0:
             finish(EXIT_TIMEOUT)
             return
-        countdown.configure(text="%d 秒后自动允许" % left)
+        countdown.configure(text="Auto-allow in %d s" % left)
         root.after(1000, tick, left - 1)
 
     tick(int(seconds))

@@ -90,17 +90,17 @@ ROLE_BY_CONTROL_TYPE = {
     50039: "semanticzoom", 50040: "appbar",
 }
 
-# 没有名字也值得保留的“内容型”角色（纯容器不在此列）
+# Content-bearing roles worth keeping even without a name (pure containers excluded)
 KEEP_ROLES = {
     "button", "checkbox", "combobox", "edit", "hyperlink", "listitem",
     "menuitem", "radiobutton", "tabitem", "slider", "spinner", "treeitem",
     "dataitem", "document", "progressbar", "statusbar", "splitbutton",
 }
 
-# 读值的角色（避免对每个控件都调用 get_Value）
+# Roles whose value is read (avoids calling get_Value on every control)
 VALUE_ROLES = {"edit", "document", "combobox", "spinner", "statusbar"}
 
-# 无名字、无动作的单子节点容器：投影时折叠掉
+# Single-child containers with no name and no actions are collapsed during projection
 CONTAINER_ROLES = {"pane", "group", "custom"}
 
 VALUE_LIMIT = 160

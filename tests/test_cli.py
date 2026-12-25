@@ -66,12 +66,12 @@ class CliTests(unittest.TestCase):
         try:
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                code = main(["pause", "--reason", "开会", "--json"])
+                code = main(["pause", "--reason", "meeting", "--json"])
             self.assertEqual(code, 0)
             payload = json.loads(buf.getvalue())
             self.assertTrue(payload["ok"])
             self.assertTrue(payload["data"]["paused"])
-            self.assertEqual(payload["data"]["reason"], "开会")
+            self.assertEqual(payload["data"]["reason"], "meeting")
             self.assertEqual(payload["data"]["by"], "user:cli")
             self.assertTrue(control.read_state()["paused"])
 
