@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contributing guide
+    url: https://github.com/DennLiang/denn-computer-use/blob/main/CONTRIBUTING.md
+    about: Development setup, design rules, and PR checklist
+  - name: Design notes
+    url: https://github.com/DennLiang/denn-computer-use/blob/main/docs/design.md
+    about: Object model, protocol, ladder, and error codes
