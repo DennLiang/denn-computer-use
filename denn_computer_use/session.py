@@ -413,7 +413,7 @@ class Session:
             self._emit(HudEvent(
                 kind="result",
                 level="error",
-                text=_short("✗ %s：%s" % (refusal.code.value, refusal.message)),
+                text=_short("✗ %s: %s" % (refusal.code.value, refusal.message)),
             ))
             return ActResult(ok=False, action=act, error=refusal, snapshot_id=before.snapshot_id)
         target: Optional[Node] = None
@@ -427,7 +427,7 @@ class Session:
             self._emit(HudEvent(
                 kind="result",
                 level="error",
-                text=_short("✗ %s：%s" % (exc.code.value, exc.message)),
+                text=_short("✗ %s: %s" % (exc.code.value, exc.message)),
             ))
             return ActResult(ok=False, action=act, error=exc, snapshot_id=before.snapshot_id)
         finally:

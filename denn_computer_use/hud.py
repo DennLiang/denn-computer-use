@@ -64,6 +64,8 @@ else:  # pragma: no cover - non-Windows
 
 # Win32 constants for overlay placement / virtual screen metrics.
 _HWND_TOPMOST = -1
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
 _SWP_NOACTIVATE = 0x0010
 _SWP_SHOWWINDOW = 0x0040
 _SM_XVIRTUALSCREEN = 76
@@ -323,6 +325,7 @@ class TkHud(Hud):
         self._closed = threading.Event()
         self._root = None
         self._visible = False
+        self._last_fg = None
         self._paused = False
         self._hide_job: Any = None
         self._ripples: List[dict] = []
@@ -555,6 +558,17 @@ class TkHud(Hud):
 
     def _pump(self) -> None:
         try:
+            # Keep the panel above topmost applications: any focus change can
+            # raise an activated topmost window above the overlay, so put the
+            # panel back at the top of the topmost band when that happens.
+            if self._visible and os.name == "nt":
+                try:
+                    fg = ctypes.windll.user32.GetForegroundWindow()
+                    if fg != self._last_fg:
+                        self._last_fg = fg
+                        self._reassert_topmost()
+                except Exception:
+                    pass
             while True:
                 item = self._q.get_nowait()
                 if item is None:
@@ -577,6 +591,18 @@ class TkHud(Hud):
         except Exception:
             pass
 
+    def _reassert_topmost(self) -> None:
+        if os.name != "nt" or not self._visible or self._root is None:
+            return
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetParent(self._root.winfo_id()) or self._root.winfo_id()
+            user32.SetWindowPos(
+                hwnd, _HWND_TOPMOST, 0, 0, 0, 0,
+                _SWP_NOMOVE | _SWP_NOSIZE | _SWP_NOACTIVATE | _SWP_SHOWWINDOW)
+        except Exception:
+            pass
+
     # -- panel show / auto-hide -----------------------------------------
     def _show(self) -> None:
         if not self._visible:
@@ -590,6 +616,12 @@ class TkHud(Hud):
             except Exception:
                 pass
             self._visible = True
+            self._last_fg = None
+            # Re-assert topmost after deiconify: Tk can place a re-shown
+            # window below another topmost window (e.g. a fullscreen app
+            # launched before the MCP server), hiding the HUD panel while
+            # freshly-created effect windows still appear above it.
+            self._reassert_topmost()
             self._start_glow()
 
     def _arm_hide(self, delay_ms: int) -> None:
@@ -673,6 +705,7 @@ class TkHud(Hud):
             self._log.insert("end", "%s  %s" % (stamp, ev.text), ev.level)
         self._log.configure(state="disabled")
         self._fit()
+        self._reassert_topmost()
         if self._paused:
             return  # stay visible while paused; resume re-arms the hide timer
         # Linger after the result, then vanish.  While an action is running
