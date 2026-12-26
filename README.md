@@ -1,6 +1,7 @@
 # denn-computer-use
 
 [![tests](https://github.com/DennLiang/denn-computer-use/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/DennLiang/denn-computer-use/actions/workflows/tests.yml)
+[![PyPI](https://img.shields.io/pypi/v/denn-computer-use.svg)](https://pypi.org/project/denn-computer-use/)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4.svg)](#requirements)
@@ -102,12 +103,19 @@ It stays hidden while idle, lingers after each result, and auto-hides again.
 ## Quick start
 
 ```powershell
+python -m pip install denn-computer-use
+```
+
+Or install the latest unreleased version from Git:
+`pip install git+https://github.com/DennLiang/denn-computer-use.git`.
+
+For development, clone the repository and install it in editable mode:
+
+```powershell
 git clone https://github.com/DennLiang/denn-computer-use.git
 cd denn-computer-use
 python -m pip install -e .
 ```
-
-Or install directly from Git with `pip install git+https://github.com/DennLiang/denn-computer-use.git`.
 
 Run the in-memory demo (never touches the desktop):
 
