@@ -1,5 +1,7 @@
 # denn-computer-use
 
+<!-- mcp-name: io.github.DennLiang/denn-computer-use -->
+
 [![tests](https://github.com/DennLiang/denn-computer-use/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/DennLiang/denn-computer-use/actions/workflows/tests.yml)
 [![PyPI](https://img.shields.io/pypi/v/denn-computer-use.svg)](https://pypi.org/project/denn-computer-use/)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
