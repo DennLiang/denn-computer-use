@@ -10,7 +10,7 @@ Install it with `python -m pip install denn-computer-use`. Then see [README.md](
 
 ## Why can the agent see the screen but not click or type?
 
-This is a Windows project and it uses Windows UI Automation, which does not use macOS style accessibility, input monitoring, or screen recording permissions. Check instead that the target window is focused and in the foreground, that the target app is not running elevated while the server is not (or the other way round), and that the desktop is unlocked and in an interactive session. Test with a harmless target window first.
+This is a Windows project and it uses Windows UI Automation, which does not use macOS style accessibility, input monitoring, or screen recording permissions. Check instead for the real failure modes: an elevated target app with a non-elevated host process (UIPI blocks input across integrity levels), a minimised or occluded window, the secure desktop or a UAC prompt, a locked or non-interactive desktop session, and UIA or COM errors from the target app. Also check that the target window is focused and in the foreground. Test with a harmless target window first.
 
 ## What if screenshots are blank or stale?
 
