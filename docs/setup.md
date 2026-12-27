@@ -70,5 +70,5 @@ If `denn-cu` is not on `PATH`, use `"command": "python"` with `"args": ["-X", "u
 
 - `DENN_HUD=1` shows the heads-up display while the server is active.
 - `DENN_CONSENT=1` enables the consent guard for write actions.
-- On first run, Windows may ask you to allow accessibility or UI Automation access. Approve the prompt for the host process, then call `status` again.
+- Windows UI Automation does not use macOS-style accessibility or screen-recording permission prompts. If `snapshot` sees a window but actions do not take effect, make sure the target window is not elevated while the MCP host is not (Windows UIPI can block input across integrity levels), and bring the window back on-screen if it was minimized.
 - Keep personal file paths out of shared configuration snippets. Prefer `denn-cu` or `python` on `PATH` over a machine-specific absolute path.
