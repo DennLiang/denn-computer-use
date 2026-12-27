@@ -7,6 +7,7 @@
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](pyproject.toml)
 [![platform: Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4.svg)](#requirements)
+[![DennLiang/denn-computer-use MCP server](https://glama.ai/mcp/servers/DennLiang/denn-computer-use/badges/score.svg)](https://glama.ai/mcp/servers/DennLiang/denn-computer-use)
 
 **Accessibility-tree-first computer use for AI agents — sub-second eyes and hands, no model inside.**
 
@@ -326,6 +327,10 @@ docs/
 - Safety policies (domain/app allowlists, confirmation rules) layered over the session.
 - Optional vision fallback for canvas/owner-drawn controls that expose no UIA patterns.
 - More example recordings and agent recipes.
+
+## Glama
+
+Listed in the [Glama MCP server directory](https://glama.ai/mcp/servers/DennLiang/denn-computer-use).
 
 ## Contributing
 
