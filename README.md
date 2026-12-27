@@ -330,7 +330,7 @@ docs/
 
 ## Glama
 
-Listed in the [Glama MCP server directory](https://glama.ai/mcp/servers/DennLiang/denn-computer-use).
+Browse the [denn-computer-use Glama listing](https://glama.ai/mcp/servers/DennLiang/denn-computer-use) to inspect the server's tools and quality score, or test it online with [Glama MCP Inspector](https://glama.ai/mcp/inspector).
 
 ## Contributing
 
