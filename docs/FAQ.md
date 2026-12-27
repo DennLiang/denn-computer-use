@@ -6,15 +6,15 @@ It is an MCP server that gives an AI agent computer use tools, so the agent can 
 
 ## How do I set it up?
 
-Follow the README and the server configuration in `server.json`. Install the Python package from `pyproject.toml`, then register the server with your MCP client using the command shown in the docs.
+Install it with `python -m pip install denn-computer-use`. Then see [README.md](../README.md) and [docs/setup.md](setup.md) for host configuration and verification. `server.json` is MCP Registry publisher metadata, not a client setup guide, and you should not install from `pyproject.toml`.
 
 ## Why can the agent see the screen but not click or type?
 
-Desktop control usually needs operating system permission for accessibility, input monitoring or screen recording. Grant the permission to the terminal or app that launches the server, restart that app, and test with a harmless target window first.
+This is a Windows project and it uses Windows UI Automation, which does not use macOS style accessibility, input monitoring, or screen recording permissions. Check instead that the target window is focused and in the foreground, that the target app is not running elevated while the server is not (or the other way round), and that the desktop is unlocked and in an interactive session. Test with a harmless target window first.
 
 ## What if screenshots are blank or stale?
 
-Check screen recording permission, confirm the display is awake and unlocked, and note whether you use multiple monitors or display scaling. Include those details, plus your operating system version, in a bug report.
+Check that the desktop is unlocked and in an interactive session, confirm the display is awake, and note whether you use multiple monitors or display scaling. Include those details, plus your operating system version, in a bug report.
 
 ## Is it safe to let an agent control my desktop?
 
@@ -22,7 +22,13 @@ Use a separate user account or virtual machine for experiments, keep backups, an
 
 ## How do I run the tests?
 
-Run the Python tests in the `tests` folder with the test command from the README or `CONTRIBUTING.md`. Some desktop tests may need a real graphical session, so note which ones you skipped.
+Run the test command from [CONTRIBUTING.md](../CONTRIBUTING.md):
+
+```powershell
+python -X utf8 -m unittest discover -s tests -q
+```
+
+Some desktop tests may need a real graphical session, so note which ones you skipped.
 
 ## What should a bug report include?
 
