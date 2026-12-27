@@ -138,7 +138,7 @@ Requirements: Windows 10 (1809+) or Windows 11, Python 3.9+.
 
 ## Use as an MCP server
 
-Add the stdio server to any MCP-compatible host:
+Add the stdio server to any MCP-compatible host. For step-by-step Claude Code, Codex, and generic host recipes, see [docs/setup.md](docs/setup.md).
 
 ```json
 {
