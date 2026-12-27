@@ -105,8 +105,24 @@ It stays hidden while idle, lingers after each result, and auto-hides again.
 
 ## Quick start
 
+Requirements: Windows 10 (1809+) or Windows 11, Python 3.9+. The fastest path is zero-install with
+[uv](https://docs.astral.sh/uv/getting-started/installation/):
+
+```powershell
+uvx --from denn-computer-use denn-cu doctor
+uvx --from denn-computer-use denn-cu demo
+```
+
+`denn-cu doctor` checks Python, Windows UI Automation, Tk/HUD, the desktop display, state and PATH.
+`denn-cu demo` runs the in-memory fake backend and never touches the desktop. The canonical CLI
+command is `denn-cu`; `denn-computer-use` is the package and MCP server name.
+
+Prefer a regular install?
+
 ```powershell
 python -m pip install denn-computer-use
+denn-cu doctor
+denn-cu demo
 ```
 
 Or install the latest unreleased version from Git:
@@ -120,13 +136,7 @@ cd denn-computer-use
 python -m pip install -e .
 ```
 
-Run the in-memory demo (never touches the desktop):
-
-```powershell
-denn-cu demo
-```
-
-Take a real snapshot of a window, list windows, or preview the HUD:
+After a regular install, take a real snapshot of a window, list windows, or preview the HUD:
 
 ```powershell
 denn-cu snapshot --app "Notepad" --json
@@ -134,18 +144,20 @@ denn-cu windows
 denn-cu hud-preview --seconds 3 --effects
 ```
 
-Requirements: Windows 10 (1809+) or Windows 11, Python 3.9+.
+With `uvx`, run the same commands as `uvx --from denn-computer-use denn-cu ...`.
 
 ## Use as an MCP server
 
 Add the stdio server to any MCP-compatible host. For step-by-step Claude Code, Codex, and generic host recipes, see [docs/setup.md](docs/setup.md).
 
+Recommended zero-install entry:
+
 ```json
 {
   "mcpServers": {
     "denn-computer-use": {
-      "command": "denn-cu",
-      "args": ["mcp"],
+      "command": "uvx",
+      "args": ["--from", "denn-computer-use", "denn-cu", "mcp"],
       "env": {
         "DENN_HUD": "1",
         "DENN_CONSENT": "1"
@@ -155,8 +167,9 @@ Add the stdio server to any MCP-compatible host. For step-by-step Claude Code, C
 }
 ```
 
-If `denn-cu` is not on PATH, use `python` with
-`["-X", "utf8", "-m", "denn_computer_use", "mcp"]` instead.
+If you installed the package with `pip`, use `"command": "denn-cu"` with `"args": ["mcp"]` instead.
+If `denn-cu` is not on PATH, use `"command": "python"` with
+`"args": ["-X", "utf8", "-m", "denn_computer_use", "mcp"]`.
 
 | Tool | Purpose |
 | --- | --- |
@@ -263,6 +276,7 @@ patterns (`tools/demo_app.ps1`), so anyone can re-record the same walkthrough on
 
 | Command | Purpose |
 | --- | --- |
+| `denn-cu doctor [--json]` | check Python, UIA, Tk/HUD, display, state and PATH |
 | `denn-cu demo [--hud] [--json]` | scripted in-memory demo of snapshot/act/diff |
 | `denn-cu windows [--json]` | list visible top-level windows |
 | `denn-cu snapshot --app NAME [--json]` | take a UIA snapshot of a window |
@@ -300,6 +314,7 @@ denn_computer_use/
   ladder.py          capability ladder and routing policy
   hud.py             top-right HUD, glow, ripple, keycap, highlight, capture frame
   capture.py         pure-stdlib GDI screen capture to PNG
+  doctor.py          first-run diagnostics for `denn-cu doctor`
   cli.py             denn-cu CLI
   backends/
     base.py          Backend interface

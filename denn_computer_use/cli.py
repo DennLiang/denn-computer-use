@@ -169,6 +169,30 @@ def cmd_backends(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from .doctor import format_report, run_doctor
+    report = run_doctor()
+    if args.json:
+        payload: Dict[str, Any] = {
+            "ok": bool(report.get("healthy")),
+            "command": "doctor",
+            "data": report,
+        }
+        if not report.get("healthy"):
+            failed = [item.get("name") for item in report.get("checks", [])
+                      if item.get("status") == "fail"]
+            payload["error"] = {
+                "code": "DOCTOR_FAILED",
+                "message": "one or more required checks failed: %s" % ", ".join(str(x) for x in failed),
+                "details": {"failed": failed},
+                "retry_safe": False,
+            }
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(format_report(report))
+    return 0 if report.get("healthy") else 1
+
+
 def cmd_hud_preview(args: argparse.Namespace) -> int:
     from .hud import HudEvent, TkHud
     # Keep the panel on screen for the whole preview, then let it auto-hide.
@@ -263,6 +287,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_backends = sub.add_parser("backends", help="list backends")
     p_backends.add_argument("--json", action="store_true")
 
+    p_doctor = sub.add_parser("doctor", help="check the local setup and diagnose first-run problems")
+    p_doctor.add_argument("--json", action="store_true")
+
     p_snap = sub.add_parser("snapshot", help="take a snapshot of one window")
     p_snap.add_argument("--backend", default="fake", help="fake | uia")
     p_snap.add_argument("--app")
@@ -321,6 +348,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return cmd_mcp(args)
         if args.command == "backends":
             return cmd_backends(args)
+        if args.command == "doctor":
+            return cmd_doctor(args)
         if args.command == "hud-preview":
             return cmd_hud_preview(args)
         if args.command == "screenshot":

@@ -614,7 +614,7 @@ def build_runtime(backend: Optional[str] = None, *, no_hud: bool = False) -> Tup
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(prog="denn-cu-mcp", description="denn-computer-use stdio MCP server")
+    parser = argparse.ArgumentParser(prog="denn-cu mcp", description="denn-computer-use stdio MCP server")
     parser.add_argument("--backend", default=None, help="fake | uia (default: uia on Windows, fake elsewhere)")
     parser.add_argument("--no-hud", action="store_true", help="disable the top-right HUD")
     parser.add_argument("--version", action="version", version="denn-computer-use %s" % __version__)

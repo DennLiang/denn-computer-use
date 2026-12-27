@@ -467,3 +467,24 @@ person knows which mode is active, what is happening, and whether it succeeded.
 - **Tests**: `tests/test_control.py`, `tests/test_consent.py`, `tests/test_hotkey.py`
   (parsing); `test_mcp_server` / `test_cli` / `test_hud` add cases; `tools/mcp_e2e.py` sets
   `DENN_CONSENT=0`, asserts the 8-tool order, and checks pause → act refused → resume.
+
+## 17. First-run diagnostics: `denn-cu doctor`
+
+- **Goal**: give new users one command that separates installation problems (missing Tcl/Tk,
+  non-interactive session, UIA COM failure, paused control) from MCP-host configuration problems.
+- **Implementation**: `denn_computer_use/doctor.py`; read-only and standard-library only. Every
+  check is isolated and returns `{name, status: ok|warn|fail, detail, hint}`. Checks run in a
+  fixed order: Python >= 3.9, Windows build >= 17763, backend env vars, UIA COM + visible-window
+  enumeration, Tk availability (HUD/consent dialog), display size, pause/state dir, `denn-cu` on
+  `PATH`, MCP server import + tool list.
+- **Output/exit**: human output is `[ok]/[warn]/[fail] name: detail` plus a hint and a one-line
+  result; `--json` returns `{ok, command: "doctor", data: {version, healthy, summary, checks}}`
+  (with an error object listing failed checks when unhealthy). Exit code is 0 when there are no
+  `fail` checks (warnings are informational), 1 otherwise.
+- **CLI naming**: `denn-cu` is the canonical command name in README, `docs/setup.md`, CLI usage
+  and stderr diagnostics; `denn-computer-use` remains the package/MCP server name (and the
+  backwards-compatible console-script alias). `denn-cu mcp --help` uses the unified prog name.
+  `docs/setup.md` recommends `uvx --from denn-computer-use denn-cu doctor|mcp` as the zero-install
+  path and keeps `pip install denn-computer-use` as an alternative.
+- **Tests**: `tests/test_doctor.py` covers report aggregation/failure isolation, formatting, CLI
+  exit codes/JSON and env/pause checks.
